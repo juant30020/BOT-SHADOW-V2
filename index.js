@@ -14,6 +14,7 @@ const { checkRateLimit, shouldNotifyLimit, rateLimitMessage, HEAVY_COMMANDS, STI
 const { isOwner, isOwnerMessage, addOwner, OWNERS } = require('./config/owner');
 const { isChatAllowed, getSetting } = require('./config/settings');
 const { commandRegistry } = require('./core/commandRegistry');
+const { loadPlugins } = require('./core/pluginCatalog');
 const { canUseModule } = require('./core/accessControl');
 const { notifications } = require('./notifications/service');
 const { findLink } = require('./utils/linkMedia');
@@ -25,19 +26,7 @@ const { installPendingProgress } = require('./utils/pendingProgress');
 const { installFluentFfmpegQueue, runWithPriority } = require('./utils/ffmpegQueue');
 installFluentFfmpegQueue();
 
-let purgaPlugin;
-let groupPlugin;
-commandRegistry.clear();
-for (const name of ['stickers', 'toimg', 'tomp4', 'namesticker', 'recortar', 'owner', 'menu', 'purga', 'modules', 'ai', 'downloads', 'hd', 'groups']) {
-  const loaded = require(`./plugins/${name}`);
-  const plugins = Array.isArray(loaded?.plugins) ? loaded.plugins : [loaded];
-  for (const plugin of plugins) {
-    if (!plugin || typeof plugin.handler !== 'function') continue;
-    if (name === 'purga') purgaPlugin = plugin;
-    if (name === 'groups') groupPlugin = plugin;
-    commandRegistry.register(plugin);
-  }
-}
+const { purgaPlugin, groupPlugin } = loadPlugins(commandRegistry);
 
 const AUTH_DIR = path.join(__dirname, 'baileys_auth_info');
 const QR_FILE = path.join(__dirname, 'qr.txt');

@@ -727,3 +727,21 @@ rama que siga a `origin`, con árbol de trabajo limpio y sin cambios en archivos
 protegidos. Si se detiene, no fuerces `git pull` ni descartes tus cambios:
 revisa la diferencia y respalda sesión, configuración y datos. No borres ni
 migres manualmente la base de LA PURGA.
+
+### Auditoría del registro e integración de Wakaru
+
+`npm run audit:commands` enumera cada comando y alias registrado, verifica que
+resuelva al handler esperado y que tenga metadatos de ayuda. Los estados
+`FUNCIONAL`, `REQUIERE CONFIGURACIÓN`, `SIN PRUEBAS AUTOMATIZADAS` y
+`BLOQUEADO` distinguen la evidencia del handler, los requisitos externos y la
+ausencia de pruebas. Un comando sin pruebas no se etiqueta como roto; los
+bloqueos se reservan para handlers/registro ausentes o funciones excluidas por
+seguridad. Las suites automatizadas no equivalen a una prueba en WhatsApp real.
+
+`npm run audit:wakaru` lee los comandos declarados en `../Wakaru/src/commands`
+sin ejecutar ni modificar Wakaru y los compara con el registro de BOT-SHADOW.
+Si el repositorio está en otra ruta, usa
+`node scripts/audit-wakaru-reference.js /ruta/a/Wakaru`.
+Los comandos que ejecutan código arbitrario o herramientas de shell/archivos
+no se habilitan como herramientas de IA. Los resultados muestran lo que aún
+no tiene integración equivalente o requiere configuración.

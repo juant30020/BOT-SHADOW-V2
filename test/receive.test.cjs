@@ -74,6 +74,13 @@ async function startBot(onCommand = noop) {
         resolve(token) { return this.commands.get(String(token || '').toLowerCase()) || null; },
       },
     },
+    './core/pluginCatalog': {
+      loadPlugins(registry) {
+        registry.clear();
+        registry.register(plugin);
+        return { purgaPlugin: null, groupPlugin: null };
+      },
+    },
     './core/accessControl': { canUseModule: () => true },
     './notifications/service': { notifications: { notify: noop, setSocket: noop } },
     './utils/baileys': { loadBaileys: async () => baileys },

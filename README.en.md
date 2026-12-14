@@ -728,3 +728,21 @@ The updater only applies approved fast-forward updates on a branch tracking
 do not force `git pull` or discard local changes: review the diff and back up
 session, configuration and data. Do not manually delete or migrate the LA
 PURGA database.
+
+### Command registry and Wakaru audit
+
+`npm run audit:commands` lists each registered command and alias, verifies
+that it resolves to its expected handler, and checks its help metadata. The
+`FUNCIONAL`, `REQUIERE CONFIGURACIÓN`, `SIN PRUEBAS AUTOMATIZADAS` and
+`BLOQUEADO` distinguish handler evidence, external requirements and missing
+automated tests. A command without tests is not labeled broken; blocked is
+reserved for missing handlers/registration or features excluded for safety.
+Automated suites do not replace a real WhatsApp test.
+
+`npm run audit:wakaru` reads command declarations from `../Wakaru/src/commands`
+without executing or modifying Wakaru and compares them with BOT-SHADOW's
+registry. If the reference repository is elsewhere, run
+`node scripts/audit-wakaru-reference.js /path/to/Wakaru`.
+Commands that execute arbitrary code or shell/file tools are not enabled as
+AI tools. The report identifies commands without an equivalent integration
+and features that need configuration.
