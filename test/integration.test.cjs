@@ -20,6 +20,38 @@ function plugin(id, command, aliases = []) {
   return { id, command, aliases, handler() {} };
 }
 
+test('recupera JSON corrupto conservando una copia', t => {
+  const env = fixture();
+  t.after(env.clean);
+  fs.writeFileSync(env.file, '{corrupto', 'utf8');
+  const store = createIntegrationStore(env.file);
+  assert.deepEqual(store.load().prefixes, ['#']);
+  const backups = fs.readdirSync(env.root).filter(name => name.includes('.corrupt-'));
+  assert.equal(backups.length, 1);
+});
+
+test('migra settings.json sin borrar la configuración anterior', t => {
+  const env = fixture();
+  t.after(env.clean);
+  const legacy = path.join(env.root, 'settings.json');
+  fs.writeFileSync(legacy, JSON.stringify({
+    groups: false,
+    private: true,
+    rateLimit: true,
+    allowedGroups: ['old@g.us'],
+    packName: 'Migrado',
+  }));
+  const store = createIntegrationStore(env.file);
+  store.load();
+  assert.equal(store.get().settings.groups, false);
+  assert.equal(store.get().settings.rateLimit, true);
+  assert.deepEqual(store.get().settings.allowedGroups, ['old@g.us']);
+  assert.equal(store.get().settings.packName, 'Migrado');
+  assert.equal(fs.existsSync(legacy), true);
+  assert.equal(fs.existsSync(env.file), true);
+  assert.ok(fs.readdirSync(env.root).some(name => name.startsWith('settings.json.migrated-')));
+});
+
 test('el redactor cubre bearer tokens, API keys, cookies y credenciales en URLs', () => {
   const safe = redact('Authorization: Bearer auth-secret; api_key=key-secret https://example.test/?access_token=query-secret&token=other-secret');
   for (const secret of ['auth-secret', 'key-secret', 'query-secret', 'other-secret']) {
@@ -35,14 +67,16 @@ test('persistencia central conserva prefijos, alias, módulos y políticas', t =
   store.load();
   store.update(config => {
     config.prefixes = ['#', '.', '!'];
-    config.aliases.play = ['.musica'];
+    config.aliases.play = ['musica'];
     config.groups.primary = 'main@g.us';
     config.policies['main@g.us'] = { modules: ['stickers', 'downloads'] };
   });
   const reloaded = createIntegrationStore(env.file);
   reloaded.load();
-  assert.deepEqual(reloaded.get().prefixes, ['#', '.', '!']);
-  assert.deepEqual(reloaded.get().aliases.play, ['.musica']);
+  assert.equal(reloaded.get().providers.ai, 'groq');
+  assert.equal(reloaded.get().providers.downloads, 'wakafy');
+  assert.deepEqual(reloaded.get().prefixes, ['#']);
+  assert.deepEqual(reloaded.get().aliases.play, ['musica']);
   assert.equal(reloaded.get().groups.primary, 'main@g.us');
   assert.deepEqual(reloaded.get().policies['main@g.us'].modules, ['stickers', 'downloads']);
 });
@@ -58,14 +92,14 @@ test('registro centraliza los comandos originales, prefijos dinámicos y alias c
     plugin('play', '#play'),
   ]);
   assert.equal(registry.resolve('#s').id, 'sticker');
-  assert.equal(registry.resolve('.s').id, 'sticker');
-  assert.equal(registry.resolve('.play').id, 'play');
+  assert.equal(registry.resolve('.s'), null);
+  assert.equal(registry.resolve('.play'), null);
   const config = store.get();
-  config.aliases.play = ['.musica'];
+  config.aliases.play = ['musica'];
   registry.configure(config);
-  assert.equal(registry.resolve('.musica').id, 'play');
+  assert.equal(registry.resolve('#musica').id, 'play');
   const conflict = store.get();
-  conflict.aliases.play = ['.sticker'];
+  conflict.aliases.play = ['sticker'];
   assert.throws(() => registry.assertConfig(conflict), /Conflicto de comando/);
   assert.throws(() => registry.register(plugin('duplicate', '#duplicate', ['#duplicate'])), /Alias duplicado/);
 });
@@ -90,11 +124,11 @@ test('comandos de propietario gestionan prefijos, alias, políticas y categoría
   const reply = async text => replies.push(text);
   const message = { key: { remoteJid: 'main@g.us' } };
 
-  await integration.handler(message, {}, reply, false, '#prefijo add !');
+  await integration.handler(message, {}, reply, false, '#prefijo !');
   assert.equal(registry.resolve('!play').id, 'play');
-  await integration.handler(message, {}, reply, false, '#alias play .musica');
-  assert.equal(registry.resolve('.musica').id, 'play');
-  await integration.handler(message, {}, reply, false, '#alias play .ai');
+  await integration.handler(message, {}, reply, false, '#alias play musica');
+  assert.equal(registry.resolve('!musica').id, 'play');
+  await integration.handler(message, {}, reply, false, '#alias play ai');
   assert.match(replies.at(-1), /Conflicto de comando/);
   await integration.handler(message, {}, reply, true, '#modulo hd on');
   assert.equal(store.get().modules.hd, true);
@@ -104,6 +138,19 @@ test('comandos de propietario gestionan prefijos, alias, políticas y categoría
   assert.deepEqual(notificationCalls, [{ socket: true }]);
   await integration.handler(message, {}, reply, false, '#notificacion security off');
   assert.equal(store.get().notificationCategories.security, false);
+  await integration.handler(message, {}, reply, false, '#proveedor ia groq');
+  assert.equal(store.get().providers.ai, 'groq');
+  assert.equal(store.get().providers.downloads, 'wakafy');
+  await integration.handler(message, {}, reply, false, '#proveedor descargas wakafy');
+  assert.equal(store.get().providers.downloads, 'wakafy');
+  assert.equal(store.get().providers.ai, 'groq');
+  await integration.handler(message, {}, reply, false, '#proveedor ia listar');
+  assert.match(replies.at(-1), /Proveedor de IA seleccionado: groq/);
+  assert.match(replies.at(-1), /soportados: groq, wakafy, openai-compatible/);
+  assert.match(replies.at(-1), /Disponibilidad externa: no comprobada/);
+  await integration.handler(message, {}, reply, false, '#proveedor ia wakafy');
+  assert.equal(store.get().providers.ai, 'wakafy');
+  assert.equal(store.get().providers.downloads, 'wakafy');
 });
 
 test('valida prefijos y rechaza configuraciones malformadas', t => {
@@ -111,9 +158,9 @@ test('valida prefijos y rechaza configuraciones malformadas', t => {
   t.after(env.clean);
   const store = createIntegrationStore(env.file);
   store.load();
-  assert.throws(() => store.update(config => { config.prefixes = ['']; }), /prefijos/i);
+  assert.throws(() => store.update(config => { config.prefixes = ['']; }), /prefijo/i);
   assert.throws(() => store.update(config => { config.groups.admin = 'not-a-group'; }), /Identificador de grupo/);
-  assert.deepEqual(store.get().prefixes, ['#', '.']);
+  assert.deepEqual(store.get().prefixes, ['#']);
 });
 
 test('las políticas restringen cada módulo según grupo, chat privado y rol', () => {

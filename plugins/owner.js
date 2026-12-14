@@ -1,4 +1,6 @@
 const logger = require('../utils/logger');
+const { integrationStore } = require('../config/integration');
+const { commandName } = require('../core/commandRegistry');
 const {
   getSetting, setSetting, allowGroup, removeGroup, STICKER_SECONDS, stickerSeconds,
 } = require('../config/settings');
@@ -134,7 +136,8 @@ const NAME_TOO_LONG = `*⚠️ Nombre demasiado largo*\n\nEl nombre del paquete 
 const packSaved = (name, author) => `*✅ Paquete actualizado*\n\n› Paquete: ${name}\n› Autor: ${author}\n\n_Se aplicará a los stickers nuevos._`;
 
 function setPack(reply, body) {
-  const rest = body.trim().slice('#paquete'.length).trim();
+  const token = body.trim().split(/\s+/, 1)[0];
+  const rest = body.trim().slice(token.length).trim();
   if (rest.toLowerCase() === 'reset') {
     setSetting('packName', null);
     setSetting('packAuthor', null);
@@ -221,13 +224,18 @@ function setDuration(reply, arg, arg2) {
 }
 
 const handler = async (message, sock, reply, isGroup, body) => {
-  if (body.trim().split(/\s+/, 1)[0].toLowerCase() === '#paquete') return setPack(reply, body);
-  const [cmd, arg, arg2] = body.trim().toLowerCase().split(/\s+/);
-  if (cmd === '#menu-owner') {
+  const prefix = integrationStore.get().prefixes[0];
+  const token = body.trim().split(/\s+/, 1)[0];
+  const cmd = commandName(token);
+  const [ , rawArg, rawArg2] = body.trim().split(/\s+/);
+  const arg = rawArg?.toLowerCase();
+  const arg2 = rawArg2?.toLowerCase();
+  if (cmd === 'paquete') return setPack(reply, body);
+  if (cmd === 'menu-owner') {
     return require('./menu').handler(message, sock, reply, isGroup, '#menu', true);
   }
-  if (cmd === '#duracion' || cmd === '#duración') return setDuration(reply, arg, arg2);
-  const groupCmd = { '#listagrupos': listGroups, '#permitir': permit, '#quitar': remove }[cmd];
+  if (cmd === 'duracion' || cmd === 'duración') return setDuration(reply, arg, arg2);
+  const groupCmd = { listagrupos: listGroups, permitir: permit, quitar: remove }[cmd];
   if (groupCmd) {
     try {
       return await groupCmd(sock, reply, message, isGroup, arg);
@@ -236,7 +244,7 @@ const handler = async (message, sock, reply, isGroup, body) => {
       return reply('*❌ Error al consultar grupos*\n\nNo se pudo obtener la lista de grupos. Inténtalo de nuevo.');
     }
   }
-  const opt = OPTIONS[cmd];
+  const opt = OPTIONS[`#${cmd}`];
   if (arg === 'on' || arg === 'off') {
     if ((getSetting(opt.key) !== false) === (arg === 'on')) return reply(opt.already[arg]);
     setSetting(opt.key, arg === 'on');

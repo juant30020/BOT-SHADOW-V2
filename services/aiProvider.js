@@ -1,5 +1,7 @@
 'use strict';
 
+const { resolveWakafyConfig, fetchJson, WakafyError } = require('./wakafyClient');
+
 const MAX_BODY_BYTES = 250_000;
 const MAX_OUTPUT_CHARS = 12_000;
 
@@ -114,6 +116,31 @@ async function askAI(messages, {
 } = {}) {
   if (typeof fetchImpl !== 'function') throw new AIProviderError('Este entorno de Node.js no ofrece fetch.');
   const provider = String(env.AI_PROVIDER || 'openai-compatible').toLowerCase();
+  if (provider === 'groq') {
+    const apiKey = String(env.GROQ_API_KEY || '').trim();
+    if (!apiKey) throw new AIProviderError('Falta GROQ_API_KEY para usar Groq como proveedor de IA.');
+    const model = String(env.GROQ_MODEL || '').trim();
+    if (!model) throw new AIProviderError('Falta GROQ_MODEL. Configura un modelo activo obtenido mediante GET /models.');
+    const base = providerUrl(env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1', 'GROQ_BASE_URL');
+    const url = new URL('chat/completions', base.href.endsWith('/') ? base : `${base.href}/`);
+    try {
+      const result = await postJsonWithRetry(url, { authorization: `Bearer ${apiKey}` }, {
+        model,
+        messages,
+        max_tokens: 400,
+      }, fetchImpl, timeoutMs);
+      return extractCompatibleText(result);
+    } catch (error) {
+      if (error instanceof AIProviderError) {
+        if (error.status === 401) error.userMsg = 'Groq rechazó GROQ_API_KEY. Configura una clave válida.';
+        if (error.status === 403) error.userMsg = 'Groq no autorizó la operación con esta clave.';
+        if (error.status === 404) error.userMsg = 'Groq no encontró el modelo o endpoint configurado.';
+        if (error.status === 429) error.userMsg = 'Groq alcanzó el límite de solicitudes o cuota.';
+        if (error.status >= 500) error.userMsg = 'Groq está experimentando un error temporal.';
+      }
+      throw error;
+    }
+  }
   if (provider === 'openai-compatible') {
     const apiKey = env.OPENAI_API_KEY;
     const base = providerUrl(env.OPENAI_BASE_URL || 'https://api.openai.com/v1', 'OPENAI_BASE_URL');
@@ -121,21 +148,26 @@ async function askAI(messages, {
     const result = await postJsonWithRetry(url, apiKey ? { authorization: `Bearer ${apiKey}` } : {}, {
       model: env.OPENAI_MODEL || 'gpt-4o-mini',
       messages,
+      max_tokens: 400,
     }, fetchImpl, timeoutMs);
     return extractCompatibleText(result);
   }
   if (provider === 'wakafy') {
-    const apiKey = env.WAKAFY_API_KEY;
-    if (!apiKey) throw new AIProviderError('Falta WAKAFY_API_KEY para usar el proveedor Wakafy.');
-    const base = providerUrl(env.WAKAFY_BASE_URL || 'https://api.wakafy.store', 'WAKAFY_BASE_URL');
-    const route = env.WAKAFY_AI_PATH || '/v1/ext/salsabytes/gpt-6';
-    if (!route.startsWith('/') || route.startsWith('//')) throw new AIProviderError('WAKAFY_AI_PATH debe ser una ruta local al proveedor.');
-    const result = await postJsonWithRetry(new URL(route, base), { authorization: `Bearer ${apiKey}` }, {
-      messages,
-      model: env.WAKAFY_AI_MODEL || 'gpt-6',
-    }, fetchImpl, timeoutMs);
-    if (typeof result?.text !== 'string' || !result.text.trim()) throw new AIProviderError('Wakafy no devolvió texto.');
-    return result.text.trim().slice(0, MAX_OUTPUT_CHARS);
+    try {
+      const config = resolveWakafyConfig(env);
+      const result = await fetchJson(config, config.aiPath, {
+        fetchImpl,
+        timeoutMs,
+        method: 'POST',
+        body: { messages, model: config.aiModel },
+        retries: 2,
+      });
+      if (typeof result?.text !== 'string' || !result.text.trim()) throw new AIProviderError('Wakafy no devolvió texto.');
+      return result.text.trim().slice(0, MAX_OUTPUT_CHARS);
+    } catch (error) {
+      if (error instanceof WakafyError) throw new AIProviderError(error.message, error.status);
+      throw error;
+    }
   }
   throw new AIProviderError(`Proveedor de IA no soportado: ${provider}.`);
 }

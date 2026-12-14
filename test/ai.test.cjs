@@ -69,8 +69,88 @@ test('rechaza URL HTTP, respuestas inválidas, errores HTTP y consultas demasiad
   }), /límite de tamaño/);
 });
 
-test('Wakafy requiere credencial configurada, no incorpora una clave por defecto', async () => {
-  await assert.rejects(() => askAI([], {
+test('Groq usa su propia URL, clave Bearer y modelo configurado', async () => {
+  let request;
+  const answer = await askAI([
+    { role: 'system', content: 'safe' },
+    { role: 'user', content: 'hola' },
+  ], {
+    env: {
+      AI_PROVIDER: 'groq',
+      GROQ_BASE_URL: 'https://api.groq.com/openai/v1',
+      GROQ_API_KEY: 'groq-test-secret',
+      GROQ_MODEL: 'tested-chat-model',
+      WAKAFY_API_KEY: 'wakafy-must-not-be-used',
+      OPENAI_API_KEY: 'openai-must-not-be-used',
+    },
+    fetchImpl: async (url, options) => {
+      request = { url: String(url), options };
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'respuesta Groq' } }],
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(answer, 'respuesta Groq');
+  assert.equal(request.url, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(request.options.headers.authorization, 'Bearer groq-test-secret');
+  assert.equal(JSON.parse(request.options.body).model, 'tested-chat-model');
+  assert.deepEqual(JSON.parse(request.options.body).messages, [
+    { role: 'system', content: 'safe' },
+    { role: 'user', content: 'hola' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(request.options), /wakafy-must-not-be-used|openai-must-not-be-used/);
+});
+
+test('Groq exige clave y modelo propios y procesa contenido estructurado compatible', async () => {
+  await assert.rejects(() => askAI([{ role: 'user', content: 'hola' }], {
+    env: { AI_PROVIDER: 'groq' },
+  }), /Falta GROQ_API_KEY/);
+  await assert.rejects(() => askAI([{ role: 'user', content: 'hola' }], {
+    env: { AI_PROVIDER: 'groq', GROQ_API_KEY: 'groq-key' },
+  }), /Falta GROQ_MODEL/);
+
+  const answer = await askAI([{ role: 'user', content: 'hola' }], {
+    env: { AI_PROVIDER: 'groq', GROQ_API_KEY: 'groq-key', GROQ_MODEL: 'structured-model' },
+    fetchImpl: async () => new Response(JSON.stringify({
+      choices: [{ message: { content: [
+        { type: 'text', text: 'parte uno' },
+        { type: 'text', text: 'parte dos' },
+      ] } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  assert.equal(answer, 'parte uno\nparte dos');
+});
+
+test('Wakafy usa la clave pública compartida y admite clave personal', async () => {
+  let publicRequest;
+  const publicAnswer = await askAI([{ role: 'user', content: 'hola' }], {
     env: { AI_PROVIDER: 'wakafy' },
-  }), /Falta WAKAFY_API_KEY/);
+    fetchImpl: async (url, options) => {
+      publicRequest = { url: String(url), options };
+      return new Response(JSON.stringify({ text: 'respuesta pública' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(publicAnswer, 'respuesta pública');
+  assert.equal(publicRequest.url, 'https://api.wakafy.store/v1/ext/salsabytes/gpt-6');
+  assert.equal(publicRequest.options.headers.authorization, 'Bearer @waka:alpha');
+
+  let personalRequest;
+  await askAI([{ role: 'user', content: 'hola' }], {
+    env: { AI_PROVIDER: 'wakafy', WAKAFY_BASE: 'https://legacy.example.test', WAKAFY_BASE_URL: 'https://official.example.test', WAKAFY_API_KEY: 'personal-key' },
+    fetchImpl: async (url, options) => {
+      personalRequest = { url: String(url), options };
+      return new Response(JSON.stringify({ text: 'respuesta personal' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(personalRequest.url, 'https://official.example.test/v1/ext/salsabytes/gpt-6');
+  assert.equal(personalRequest.options.headers.authorization, 'Bearer personal-key');
 });

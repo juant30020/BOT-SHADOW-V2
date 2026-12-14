@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { integrationStore } = require('./integration');
 
 const OWNERS_FILE = path.join(__dirname, 'owners.json');
 
@@ -14,18 +15,50 @@ function loadSaved() {
   }
 }
 
+function uniqueNumbers(value) {
+  return [...new Set(String(value || '').split(',').map(cleanNumber).filter(Boolean))];
+}
+
+function resolveOwnerCandidates({ central = null, env = '', saved = [] } = {}) {
+  const candidates = [...new Set([
+    central ? cleanNumber(central) : null,
+    ...uniqueNumbers(env),
+    ...saved.map(cleanNumber),
+  ].filter(Boolean))];
+  return {
+    candidates,
+    conflict: candidates.length > 1,
+    owner: candidates.length === 1 ? candidates[0] : null,
+  };
+}
+
 const saved = loadSaved();
-const OWNERS = [...new Set([
-  ...saved,
-  ...String(process.env.OWNER_NUMBERS || '').split(',').map(cleanNumber).filter(Boolean),
-])];
+const envNumbers = uniqueNumbers(process.env.OWNER_NUMBERS);
+const central = integrationStore.get().identity?.ownerNumber
+  ? cleanNumber(integrationStore.get().identity.ownerNumber)
+  : null;
+const resolvedOwners = resolveOwnerCandidates({ central, env: process.env.OWNER_NUMBERS, saved });
+const candidates = resolvedOwners.candidates;
+const OWNER_CONFLICT = resolvedOwners.conflict;
+const OWNERS = resolvedOwners.owner ? [resolvedOwners.owner] : [];
+
+if (candidates.length === 1 && central !== candidates[0]) {
+  try {
+    integrationStore.update(next => { next.identity.ownerNumber = candidates[0]; });
+  } catch {}
+}
 
 function addOwner(number) {
   const n = cleanNumber(number);
-  if (!n || saved.includes(n)) return;
-  saved.push(n);
-  if (!OWNERS.includes(n)) OWNERS.push(n);
-  fs.writeFileSync(OWNERS_FILE, JSON.stringify(saved, null, 2));
+  if (!n) throw new Error('Número de propietario inválido.');
+  if (OWNER_CONFLICT) throw new Error('Existe ambigüedad entre propietarios; configura uno solo.');
+  if (OWNERS.length && !OWNERS.includes(n)) throw new Error('Ya existe un propietario principal diferente.');
+  OWNERS.push(n);
+  integrationStore.update(next => { next.identity.ownerNumber = n; });
+  if (!saved.includes(n)) {
+    saved.push(n);
+    fs.writeFileSync(OWNERS_FILE, JSON.stringify(saved, null, 2));
+  }
 }
 
 function isOwner(senderId) {
@@ -64,4 +97,13 @@ function isOwnerNumberMessage(key, senderId, number) {
   return candidates.some((candidate) => cleanNumber(String(candidate || '').split('@')[0].split(':')[0]) === expected);
 }
 
-module.exports = { OWNERS, isOwner, isOwnerMessage, isOwnerNumberMessage, addOwner };
+module.exports = {
+  OWNERS,
+  OWNER_CONFLICT,
+  cleanNumber,
+  resolveOwnerCandidates,
+  isOwner,
+  isOwnerMessage,
+  isOwnerNumberMessage,
+  addOwner,
+};

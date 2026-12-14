@@ -11,6 +11,13 @@ const fileOpts = { maxsize: 5242880, maxFiles: 5 };
 const logger = winston.createLogger({
   level: 'info',
   format: winston.format.combine(
+    winston.format((info) => {
+      if (typeof info.message === 'string') {
+        info.message = redactValue(info.message);
+      }
+      if (typeof info.stack === 'string') info.stack = redactValue(info.stack);
+      return info;
+    })(),
     winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
     winston.format.errors({ stack: true }),
     winston.format.splat(),
@@ -39,6 +46,15 @@ function describe(v) {
   if (typeof v === 'string') return v;
   try { return JSON.stringify(v); } catch { return String(v); }
 }
+
+function redactValue(value) {
+  return String(value)
+    .replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[CLAVE_OCULTA]')
+    .replace(/\b(?:gsk|sk)-(?:[A-Za-z0-9_-]{8,})/gi, '[CLAVE_OCULTA]')
+    .replace(/(Authorization\s*[:=]\s*(?:Bearer\s+)?)[^\s;,]+/gi, '$1[OCULTO]')
+    .replace(/((?:GROQ|WAKAFY|OPENAI)_API_KEY\s*[=:]\s*)[^\s,]+/gi, '$1[OCULTO]');
+}
+
 
 for (const level of ['error', 'warn', 'info', 'debug']) {
   const original = logger[level].bind(logger);

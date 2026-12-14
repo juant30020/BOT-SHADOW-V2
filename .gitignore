@@ -13,6 +13,7 @@ config/soundStickers.json
 config/update.json
 config/integration.json
 .env
+.shadow-instance.lock
 data/
 purga/data/
 .botshadow-update-staging-*/

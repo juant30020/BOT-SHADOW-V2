@@ -4,6 +4,7 @@ const dns = require('dns').promises;
 const { execFile } = require('child_process');
 const net = require('net');
 const { resolveYtDlpPath } = require('../utils/externalTools');
+const { resolveWakafyConfig, headers: wakafyHeaders } = require('./wakafyClient');
 
 const MAX_FILE_BYTES = Math.max(1024 * 1024, Math.min(Number(process.env.DOWNLOAD_MAX_BYTES) || 50 * 1024 * 1024, 50 * 1024 * 1024));
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
@@ -258,16 +259,12 @@ function createDownloadService({
   }
 
   function wakafyAuth() {
-    if (!env.WAKAFY_API_KEY) throw new DownloadError('Falta WAKAFY_API_KEY para utilizar los descargadores Wakafy.');
-    return {
-      authorization: `Bearer ${env.WAKAFY_API_KEY}`,
-      'user-agent': 'BOT-SHADOW/1.0',
-    };
+    return wakafyHeaders(resolveWakafyConfig(env));
   }
 
   function wakafyUrl(route, params) {
-    const base = parseHttpsUrl(env.WAKAFY_BASE_URL || 'https://api.wakafy.store', 'WAKAFY_BASE_URL');
-    const url = new URL(route, base);
+    const config = resolveWakafyConfig(env);
+    const url = new URL(route, config.base);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     return url;
   }

@@ -33,6 +33,25 @@ test('YouTube descarga por Wakafy con auth de entorno y búsqueda delegada a yt-
   assert.equal(request.options.headers.authorization, 'Bearer test-key');
 });
 
+test('Wakafy descarga usa acceso compartido cuando no existe una clave personal', async () => {
+  let request;
+  const service = createDownloadService({
+    env: { WAKAFY_BASE: 'https://api.example.test' },
+    lookup: publicLookup,
+    youtubeSearch: async () => ({ url: 'https://www.youtube.com/watch?v=abc123', title: 'Track' }),
+    fetchImpl: async (url, options) => {
+      request = { url: new URL(url), options };
+      return new Response(Buffer.from('audio bytes'), {
+        status: 200,
+        headers: { 'content-type': 'audio/mpeg' },
+      });
+    },
+  });
+  await service.download('play', 'artist song');
+  assert.equal(request.url.origin, 'https://api.example.test');
+  assert.equal(request.options.headers.authorization, 'Bearer @waka:alpha');
+});
+
 test('yt-dlp respeta YTDLP_PATH y selecciona el primer resultado de entries', async () => {
   let executable;
   const result = await runYtDlpSearch('artist song', {

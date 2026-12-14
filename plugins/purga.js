@@ -1,16 +1,16 @@
 'use strict';
 
-const { isOwnerMessage, isOwnerNumberMessage } = require('../config/owner');
+const { isOwnerMessage } = require('../config/owner');
+const { integrationStore } = require('../config/integration');
 const { unwrapMessage } = require('../utils/common');
 const { PurgaService } = require('../purga/service');
 
-const PURGA_OWNER = '573208782835';
 let service = new PurgaService();
 
 function senderId(message) { return message?.key?.participant || message?.key?.remoteJid || ''; }
 function authorized(message, owner) {
   const sender = senderId(message);
-  return !!owner && isOwnerMessage(message.key, sender) && isOwnerNumberMessage(message.key, sender, PURGA_OWNER);
+  return !!owner && isOwnerMessage(message.key, sender);
 }
 function mentionedJid(message) {
   let current = message?.message;
@@ -23,24 +23,29 @@ function mentionedJid(message) {
   }
   return null;
 }
-function help() {
+function help(prefix = '#') {
   return `[ LA PURGA / CONSOLA DEL PROPIETARIO ]\n\n` + [
-    '/purga — iniciar evento de 24 h', '/purga estado', '/purga reporte [publico|privado]',
-    '/purga salvados | inactivos | lista', '/purga aviso [publico|privado|texto <mensaje>]',
-    '/purga excluir @participante', '/purga cancelar', '/purga finalizar confirmar',
-    '/purga historial', '/purga vincular principal | admin', '/purga grupos', '/purga ayuda',
+    `${prefix}purga — iniciar evento de 24 h`, `${prefix}purga estado`, `${prefix}purga reporte [publico|privado]`,
+    `${prefix}purga salvados | inactivos | lista`, `${prefix}purga aviso [publico|privado|texto <mensaje>]`,
+    `${prefix}purga excluir @participante`, `${prefix}purga cancelar`, `${prefix}purga finalizar confirmar`,
+    `${prefix}purga historial`, `${prefix}purga vincular principal | admin`, `${prefix}purga grupos`, `${prefix}purga ayuda`,
   ].join('\n');
 }
 
 async function handler(message, sock, reply, isGroup, body, owner) {
+  const prefix = integrationStore.get().prefixes[0];
+  const firstToken = String(body || '').trim().split(/\s+/, 1)[0];
+  if (firstToken && firstToken.toLowerCase() !== `${prefix}purga`) {
+    return reply(`[ BLOQUEO DE SEGURIDAD ]\nEste comando solo acepta el prefijo global configurado, por ejemplo ${prefix}purga.`);
+  }
   if (!authorized(message, owner)) return reply('[ BLOQUEO DE SEGURIDAD ]\nSolo el propietario autorizado puede operar LA PURGA.');
   await service.setSocket(sock);
   const words = body.trim().split(/\s+/); const action = (words[1] || '').toLowerCase(); const option = (words[2] || '').toLowerCase();
   try {
-    if (!action) { const event = await service.start(PURGA_OWNER, sock); return reply(`[ LA PURGA ]\nEvento #${event.id} iniciado. La lista fue congelada.`); }
-    if (action === 'ayuda') return reply(help());
+    if (!action) { const event = await service.start(senderId(message).replace(/:\d+@/, '@').split('@')[0], sock); return reply(`[ LA PURGA ]\nEvento #${event.id} iniciado. La lista fue congelada.`); }
+    if (action === 'ayuda') return reply(help(prefix));
     if (action === 'vincular') {
-      if (!isGroup || !['principal', 'admin'].includes(option)) return reply('Usa este comando dentro del grupo objetivo: `/purga vincular principal` o `/purga vincular admin`.');
+      if (!isGroup || !['principal', 'admin'].includes(option)) return reply(`Usa este comando dentro del grupo objetivo: \`${prefix}purga vincular principal\` o \`${prefix}purga vincular admin\`.`);
       service.link(option, message.key.remoteJid); return reply(`[ LA PURGA ]\nGrupo ${option} vinculado correctamente.`);
     }
     if (action === 'grupos') {
@@ -68,12 +73,12 @@ async function handler(message, sock, reply, isGroup, body, owner) {
       await service.manualNotice(option === 'privado' ? 'private' : 'public'); return reply(`Aviso ${option === 'privado' ? 'privado' : 'público'} enviado.`);
     }
     if (action === 'excluir') {
-      const jid = mentionedJid(message); if (!jid) return reply('Menciona al participante que deseas excluir: `/purga excluir @usuario`.');
+      const jid = mentionedJid(message); if (!jid) return reply(`Menciona al participante que deseas excluir: \`${prefix}purga excluir @usuario\`.`);
       await service.exclude(jid); return reply('[ LA PURGA ] Participante marcado como excluido para revisión.');
     }
     if (action === 'cancelar') { await service.cancel(); return reply('[ LA PURGA ] Evento cancelado y archivado.'); }
     if (action === 'finalizar') {
-      if (option !== 'confirmar') return reply('[ CONFIRMACIÓN REQUERIDA ]\nPara cerrar antes de tiempo usa: `/purga finalizar confirmar`.');
+      if (option !== 'confirmar') return reply(`[ CONFIRMACIÓN REQUERIDA ]\nPara cerrar antes de tiempo usa: \`${prefix}purga finalizar confirmar\`.`);
       await service.finish(false); return reply('[ LA PURGA ] Finalización anticipada completada.');
     }
     if (action === 'historial') { if (!record) return reply('[ LA PURGA ] No hay eventos registrados.'); await service.send(record.admin_jid, `[ HISTORIAL / LA PURGA ]\n\n${service.history(record)}`); return reply('Historial enviado al grupo administrativo.'); }
@@ -87,4 +92,4 @@ async function connectionOpened(sock) { return service.connected(sock); }
 
 function setService(next) { service = next; }
 
-module.exports = { command: '/purga', aliases: [], ownerOnly: true, handler, observeMessage, connectionClosed, connectionOpened, setService, PURGA_OWNER };
+module.exports = { id: 'purga', command: '#purga', aliases: [], ownerOnly: true, module: 'purga', handler, observeMessage, connectionClosed, connectionOpened, setService };

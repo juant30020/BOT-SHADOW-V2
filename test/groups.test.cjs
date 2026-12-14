@@ -58,6 +58,32 @@ test('welcome/goodbye son opt-in y se protegen de eventos duplicados', async t =
   assert.match(sent[0].content.text, /Bienvenido/);
 });
 
+test('bienvenida y despedida admiten textos personalizados y no saludan al bot', async t => {
+  const env = fixture();
+  t.after(env.clean);
+  const plugin = createGroupPlugin({ store: env.store, now: () => 20_000 });
+  env.store.update(config => {
+    config.groupFeatures['group@g.us'] = {
+      welcome: true,
+      goodbye: true,
+      welcomeMessage: 'Bienvenido {participant} a {group}.',
+      goodbyeMessage: 'Hasta pronto {participant}.',
+    };
+  });
+  const sent = [];
+  const sock = {
+    user: { id: 'bot@s.whatsapp.net' },
+    async groupMetadata() { return { subject: 'Comunidad' }; },
+    async sendMessage(chat, content) { sent.push({ chat, content }); },
+  };
+  await plugin.handleParticipantUpdate(sock, { id: 'group@g.us', action: 'add', participants: ['bot@s.whatsapp.net'] });
+  assert.equal(sent.length, 0);
+  await plugin.handleParticipantUpdate(sock, { id: 'group@g.us', action: 'add', participants: ['new@s.whatsapp.net'] });
+  await plugin.handleParticipantUpdate(sock, { id: 'group@g.us', action: 'remove', participants: ['old@s.whatsapp.net'] });
+  assert.match(sent[0].content.text, /Bienvenido @new a Comunidad/);
+  assert.match(sent[1].content.text, /Hasta pronto @old/);
+});
+
 test('antidelete es opt-in, restaura texto/captions una vez y no conserva medios', async t => {
   const env = fixture();
   t.after(env.clean);

@@ -1,21 +1,22 @@
 'use strict';
 
 const { commandName } = require('../core/commandRegistry');
+const { integrationStore } = require('../config/integration');
 const { DownloadError, downloadService } = require('../services/downloadService');
 const { notifications } = require('../notifications/service');
 
 const COMMANDS = ['play', 'spotify', 'ytmp3', 'ytmp4', 'soundcloud', 'tiktok', 'instagram', 'facebook', 'pinterest', 'twitter'];
 const ALIASES = {
-  play: ['.play'],
-  spotify: ['.spotify'],
-  ytmp3: ['.ytmp3'],
-  ytmp4: ['.ytmp4'],
-  soundcloud: ['.soundcloud'],
-  tiktok: ['.tiktok'],
-  instagram: ['.instagram'],
-  facebook: ['.facebook'],
-  pinterest: ['.pinterest'],
-  twitter: ['.twitter'],
+  play: [],
+  spotify: [],
+  ytmp3: [],
+  ytmp4: [],
+  soundcloud: [],
+  tiktok: [],
+  instagram: [],
+  facebook: [],
+  pinterest: [],
+  twitter: [],
 };
 
 async function handler(message, sock, reply, isGroup, body) {
@@ -23,9 +24,10 @@ async function handler(message, sock, reply, isGroup, body) {
   const command = commandName(token);
   const input = body.trim().slice(token.length).trim();
   if (!input) {
+    const prefix = integrationStore.get().prefixes[0];
     return reply(command === 'play' || command.startsWith('ytmp')
-      ? 'Uso: `.play nombre de canción`, `.ytmp3 enlace|búsqueda` o `.ytmp4 enlace|búsqueda`.'
-      : `Uso: \`.${command} enlace\`.`);
+      ? `Uso: \`${prefix}play nombre de canción\`, \`${prefix}ytmp3 enlace|búsqueda\` o \`${prefix}ytmp4 enlace|búsqueda\`.`
+      : `Uso: \`${prefix}${command} enlace\`.`);
   }
   try {
     const files = await downloadService.download(command, input);
