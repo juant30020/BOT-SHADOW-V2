@@ -6,7 +6,9 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test"
+    "test": "node --test",
+    "audit:commands": "node scripts/audit-commands.js",
+    "audit:wakaru": "node scripts/audit-wakaru-reference.js"
   },
   "engines": {
     "node": ">=20"

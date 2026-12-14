@@ -108,29 +108,6 @@ async function remove(sock, reply, message, isGroup, arg) {
     : `*✅ Grupo eliminado de la lista*\n\n› Grupo: ${group.name}\n\nNo quedan grupos seleccionados. El bot vuelve a funcionar en todos los grupos.`);
 }
 
-const ADMIN_MENU = [
-  '',
-  '╭─「 *ADMINISTRACIÓN* 」',
-  '╰─ _Menú para el dueño_',
-  '',
-  '› *#grupos on/off*',
-  '   Activar o desactivar en grupos.',
-  '› *#privado on/off*',
-  '   Activar o desactivar en privado.',
-  '› *#listagrupos*',
-  '   Consultar grupos.',
-  '› *#permitir <número>*',
-  '   Permitir un grupo.',
-  '› *#quitar <número>*',
-  '   Quitar un grupo.',
-  '› *#limite on/off*',
-  '   Activar o desactivar los límites.',
-  '› *#paquete "nombre" "autor"*',
-  '   Personalizar los stickers nuevos.',
-  '› *#duracion*',
-  '   Duración de stickers de video.',
-].join('\n');
-
 const MAX_PACK_TEXT = 60;
 
 const PACK_USAGE = [
@@ -246,7 +223,9 @@ function setDuration(reply, arg, arg2) {
 const handler = async (message, sock, reply, isGroup, body) => {
   if (body.trim().split(/\s+/, 1)[0].toLowerCase() === '#paquete') return setPack(reply, body);
   const [cmd, arg, arg2] = body.trim().toLowerCase().split(/\s+/);
-  if (cmd === '#menu-owner') return reply(ADMIN_MENU);
+  if (cmd === '#menu-owner') {
+    return require('./menu').handler(message, sock, reply, isGroup, '#menu', true);
+  }
   if (cmd === '#duracion' || cmd === '#duración') return setDuration(reply, arg, arg2);
   const groupCmd = { '#listagrupos': listGroups, '#permitir': permit, '#quitar': remove }[cmd];
   if (groupCmd) {
