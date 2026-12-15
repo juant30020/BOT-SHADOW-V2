@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SHADOW CONTROL CENTER</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-mark">S</div>
+        <div>
+          <h1>SHADOW CONTROL CENTER</h1>
+          <p class="muted">Consola administrativa de BOT-SHADOW</p>
+        </div>
+      </div>
+      <form id="login-form" class="stack-md">
+        <div class="field">
+          <label for="login-password">Contraseña de acceso</label>
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="Ingresa tu contraseña" required />
+        </div>
+        <div id="login-error" class="alert alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full" id="login-submit">Iniciar sesión</button>
+      </form>
+      <p class="hint">
+        Si es el primer inicio y no definiste <code>SHADOW_PANEL_PASSWORD</code>, consulta la clave temporal en
+        <code>data/.panel-initial-password</code> en el servidor.
+      </p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-row">
+          <div class="brand-mark">S</div>
+          <div class="brand-text">
+            <strong>SHADOW</strong>
+            <span>Control Center</span>
+          </div>
+        </div>
+        <button id="sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Cerrar menú">✕</button>
+      </div>
+
+      <nav id="nav-list" class="nav-list" aria-label="Navegación principal">
+        <button class="nav-item active" data-view="dashboard" type="button"><span class="nav-dot"></span>Dashboard</button>
+        <button class="nav-item" data-view="performance" type="button"><span class="nav-dot"></span>Rendimiento</button>
+        <button class="nav-item" data-view="groups" type="button"><span class="nav-dot"></span>Grupos</button>
+        <button class="nav-item" data-view="contacts" type="button"><span class="nav-dot"></span>Contactos</button>
+        <button class="nav-item" data-view="permissions" type="button"><span class="nav-dot"></span>Permisos</button>
+        <button class="nav-item" data-view="commands" type="button"><span class="nav-dot"></span>Módulos y Comandos</button>
+        <button class="nav-item" data-view="purga" type="button"><span class="nav-dot"></span>LA PURGA y Wakaru</button>
+        <button class="nav-item" data-view="downloads" type="button"><span class="nav-dot"></span>Descargas e IA</button>
+        <button class="nav-item" data-view="errors" type="button"><span class="nav-dot"></span>Logs y Errores</button>
+        <button class="nav-item" data-view="settings" type="button"><span class="nav-dot"></span>Configuración</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="ws-pill" id="ws-status">
+          <span class="status-led warn"></span>
+          <span>Conectando tiempo real…</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Menú">☰</button>
+          <div class="page-title-wrap">
+            <h2 id="view-title">Dashboard</h2>
+            <span id="view-subtitle" class="muted">Supervisión en tiempo real</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button id="global-search-btn" class="search-trigger" type="button">
+            <span>Buscar en SHADOW…</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <div class="wa-badge" id="wa-badge">
+            <span class="status-led warn"></span>
+            <span>WhatsApp: …</span>
+          </div>
+          <button id="theme-toggle" class="icon-btn" type="button" title="Cambiar tema claro/oscuro">◐</button>
+          <button id="refresh-btn" class="icon-btn" type="button" title="Actualizar vista">↻</button>
+          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Salir</button>
+        </div>
+      </header>
+
+      <div id="must-change-banner" class="banner-warn hidden">
+        <span>Estás usando la contraseña inicial generada. Cámbiala ahora en <strong>Configuración</strong> para habilitar acceso LAN y asegurar el panel.</span>
+        <button class="btn btn-sm btn-primary" data-jump="settings" type="button">Cambiar ahora</button>
+      </div>
+
+      <main id="main-content" class="main-content"></main>
+    </div>
+  </div>
+
+  <div id="search-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <input id="global-search-input" type="search" placeholder="Buscar grupos, comandos, contactos o errores…" autocomplete="off" />
+        <button id="search-close" class="icon-btn" type="button">✕</button>
+      </div>
+      <div id="global-search-results" class="search-results"></div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="confirm-title">Confirmar acción</h3>
+        <button id="confirm-close" class="icon-btn" type="button">✕</button>
+      </div>
+      <p id="confirm-body" class="muted"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn btn-ghost" type="button">Cancelar</button>
+        <button id="confirm-ok" class="btn btn-danger" type="button">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -98,6 +98,32 @@ class CommandRegistry {
     return this.commands.get(String(token || '').toLowerCase()) || null;
   }
 
+  resolveWithPrefix(token, prefixOverride = null, extraAliases = null) {
+    const raw = String(token || '').trim().toLowerCase();
+    if (!raw) return null;
+    const globalPrefix = (this.store.get().prefixes?.[0] || '#').toLowerCase();
+    const activePrefix = String(prefixOverride || globalPrefix).toLowerCase();
+    if (activePrefix === globalPrefix) {
+      const direct = this.resolve(raw);
+      if (direct) return direct;
+      if (extraAliases && raw.startsWith(globalPrefix)) {
+        const bare = raw.slice(globalPrefix.length);
+        const mapped = extraAliases[bare];
+        if (mapped) return this.findPlugin(mapped);
+      }
+      return null;
+    }
+    if (raw === `${globalPrefix}purga`) {
+      return this.resolve(raw);
+    }
+    if (!raw.startsWith(activePrefix)) return null;
+    const bare = raw.slice(activePrefix.length);
+    if (!bare || bare === 'purga') return null;
+    const mapped = extraAliases?.[bare];
+    if (mapped) return this.findPlugin(mapped);
+    return this.resolve(`${globalPrefix}${bare}`);
+  }
+
   resolveBody(body) {
     return this.resolve(String(body || '').trim().split(/\s+/, 1)[0]);
   }

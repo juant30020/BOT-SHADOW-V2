@@ -1,0 +1,343 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const { isAlive } = require('../utils/instanceLock');
+
+const ROOT = path.resolve(__dirname, '..');
+const INSTANCE_LOCK = path.join(ROOT, '.shadow-instance.lock');
+const SUPERVISOR_LOCK = path.join(ROOT, '.shadow-supervisor.lock');
+const STOP_SENTINEL = path.join(ROOT, 'data', '.shadow-stop-requested');
+const LOG_FILE = path.join(ROOT, 'logs', 'supervisor.log');
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+function writeLog(message, logFile = LOG_FILE) {
+  const line = `[${new Date().toISOString()}] ${message}\n`;
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > MAX_LOG_BYTES) {
+      const rotated = `${logFile}.1`;
+      try { fs.unlinkSync(rotated); } catch {}
+      try { fs.renameSync(logFile, rotated); } catch {}
+    }
+    fs.appendFileSync(logFile, line, 'utf8');
+  } catch {}
+  return line;
+}
+
+function readLock(file) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw && Number.isInteger(raw.pid) && raw.pid > 0) return raw;
+  } catch {}
+  return null;
+}
+
+function cleanStaleLock(file, logFile = LOG_FILE) {
+  if (!fs.existsSync(file)) return { existed: false, alive: false, cleaned: false };
+  const data = readLock(file);
+  if (data && isAlive(data.pid)) {
+    return { existed: true, alive: true, pid: data.pid, cleaned: false };
+  }
+  try {
+    fs.unlinkSync(file);
+    writeLog(`Bloqueo obsoleto eliminado de forma segura: ${path.basename(file)} (PID previo: ${data?.pid || 'desconocido'}).`, logFile);
+    return { existed: true, alive: false, pid: data?.pid || null, cleaned: true };
+  } catch (error) {
+    writeLog(`No se pudo limpiar bloqueo obsoleto ${path.basename(file)}: ${error.message}`, logFile);
+    return { existed: true, alive: false, pid: data?.pid || null, cleaned: false, error: error.message };
+  }
+}
+
+function assertNoActiveInstance(root = ROOT, logFile = LOG_FILE) {
+  const inst = cleanStaleLock(path.join(root, '.shadow-instance.lock'), logFile);
+  if (inst.alive) {
+    throw new Error(`SHADOW ya está ejecutándose (PID ${inst.pid}). Detén esa instancia antes de iniciar otra.`);
+  }
+  const sup = cleanStaleLock(path.join(root, '.shadow-supervisor.lock'), logFile);
+  if (sup.alive && sup.pid !== process.pid) {
+    throw new Error(`El supervisor de SHADOW ya está activo (PID ${sup.pid}).`);
+  }
+}
+
+function acquireSupervisorLock(file = SUPERVISOR_LOCK) {
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
+  return () => {
+    try {
+      const current = readLock(file);
+      if (current?.pid === process.pid) fs.unlinkSync(file);
+    } catch {}
+  };
+}
+
+async function resolvePanelPort(root = ROOT) {
+  if (process.env.SHADOW_PANEL_PORT) {
+    const p = Number(process.env.SHADOW_PANEL_PORT);
+    if (Number.isInteger(p) && p >= 1024 && p <= 65535) return p;
+  }
+  const dbFile = path.join(root, 'data', 'control-center.sqlite');
+  if (fs.existsSync(dbFile)) {
+    let db;
+    try {
+      const SQL = await require('sql.js/dist/sql-wasm-inline.js')();
+      db = new SQL.Database(fs.readFileSync(dbFile));
+      const stmt = db.prepare("SELECT value_json FROM cc_settings WHERE key='port'");
+      if (stmt.step()) {
+        const row = stmt.getAsObject();
+        stmt.free();
+        const parsed = Number(JSON.parse(row.value_json));
+        if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) return parsed;
+      } else {
+        stmt.free();
+      }
+    } catch {
+      // Ignorar errores de lectura y usar el puerto predeterminado 3737.
+    } finally {
+      try { db?.close?.(); } catch {}
+    }
+  }
+  return 3737;
+}
+
+async function checkHealth(port) {
+  const targetPort = port || await resolvePanelPort();
+  try {
+    const res = await fetch(`http://127.0.0.1:${targetPort}/api/health`, {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    const data = await res.json();
+    return { ok: Boolean(data?.ok), status: res.status, data };
+  } catch {
+    return { ok: false, status: null };
+  }
+}
+
+async function runSupervised({
+  root = ROOT,
+  entry = path.join(ROOT, 'index.js'),
+  logFile = LOG_FILE,
+  stopSentinel = path.join(root, 'data', '.shadow-stop-requested'),
+  supervisorLock = path.join(root, '.shadow-supervisor.lock'),
+  spawnImpl = spawn,
+  stdio = 'inherit',
+  backoffSchedule = [3000, 6000, 12000, 30000],
+  healthyMs = 60000,
+} = {}) {
+  assertNoActiveInstance(root, logFile);
+  try { fs.unlinkSync(stopSentinel); } catch {}
+  const releaseLock = acquireSupervisorLock(supervisorLock);
+  writeLog(`Supervisor iniciado (PID ${process.pid}).`, logFile);
+
+  let stopRequested = false;
+  let currentChild = null;
+  let attempt = 0;
+
+  const onSignal = sig => {
+    stopRequested = true;
+    writeLog(`Señal ${sig} recibida por supervisor.`, logFile);
+    try { currentChild?.kill?.('SIGINT'); } catch {}
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+
+  try {
+    while (!stopRequested && !fs.existsSync(stopSentinel)) {
+      cleanStaleLock(path.join(root, '.shadow-instance.lock'), logFile);
+      const startedAt = Date.now();
+      writeLog(`Iniciando proceso principal (${path.basename(entry)}).`, logFile);
+
+      const exitCode = await new Promise(resolve => {
+        const child = spawnImpl(process.execPath, [entry], {
+          cwd: root,
+          env: process.env,
+          stdio,
+          windowsHide: true,
+        });
+        currentChild = child;
+        child.on('exit', (code, signal) => {
+          currentChild = null;
+          writeLog(`Proceso principal finalizó (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`, logFile);
+          resolve(code);
+        });
+        child.on('error', err => {
+          currentChild = null;
+          writeLog(`Error lanzando proceso principal: ${err.message}`, logFile);
+          resolve(1);
+        });
+      });
+
+      if (stopRequested || fs.existsSync(stopSentinel) || exitCode === 42) {
+        writeLog(`Supervisor finalizado de forma controlada (exitCode=${exitCode}).`, logFile);
+        break;
+      }
+
+      if (Date.now() - startedAt >= healthyMs) attempt = 0;
+      const delay = backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)];
+      attempt++;
+      writeLog(`Reinicio automático programado en ${Math.round(delay / 1000)} s (intento ${attempt}).`, logFile);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    try { fs.unlinkSync(stopSentinel); } catch {}
+    releaseLock();
+  }
+}
+
+function startBackground(root = ROOT) {
+  assertNoActiveInstance(root);
+  fs.mkdirSync(path.join(root, 'logs'), { recursive: true });
+  const outFd = fs.openSync(LOG_FILE, 'a');
+  const child = spawn(process.execPath, [path.join(root, 'scripts', 'shadow-supervisor.js'), 'start'], {
+    cwd: root,
+    detached: true,
+    stdio: ['ignore', outFd, outFd],
+    windowsHide: true,
+    env: process.env,
+  });
+  child.unref();
+  try { fs.closeSync(outFd); } catch {}
+  writeLog(`Supervisor en segundo plano lanzado (PID ${child.pid}).`);
+  return child.pid;
+}
+
+async function stopControlled(root = ROOT, timeoutMs = 10000) {
+  const sentinel = path.join(root, 'data', '.shadow-stop-requested');
+  fs.mkdirSync(path.dirname(sentinel), { recursive: true });
+  fs.writeFileSync(sentinel, new Date().toISOString(), { mode: 0o600 });
+
+  const inst = readLock(path.join(root, '.shadow-instance.lock'));
+  const sup = readLock(path.join(root, '.shadow-supervisor.lock'));
+
+  for (const lock of [inst, sup]) {
+    if (lock?.pid && isAlive(lock.pid)) {
+      try { process.kill(lock.pid, 'SIGINT'); } catch {}
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const instAlive = inst?.pid && isAlive(inst.pid);
+    const supAlive = sup?.pid && isAlive(sup.pid);
+    if (!instAlive && !supAlive) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
+
+  for (const lock of [inst, sup]) {
+    if (lock?.pid && isAlive(lock.pid)) {
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/PID', String(lock.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        try { process.kill(lock.pid, 'SIGKILL'); } catch {}
+      }
+    }
+  }
+
+  cleanStaleLock(path.join(root, '.shadow-instance.lock'));
+  cleanStaleLock(path.join(root, '.shadow-supervisor.lock'));
+  try { fs.unlinkSync(sentinel); } catch {}
+  writeLog('Detención controlada completada.');
+  return true;
+}
+
+function safeRepair(root = ROOT) {
+  const report = [];
+  const inst = cleanStaleLock(path.join(root, '.shadow-instance.lock'));
+  report.push(inst.alive
+    ? `[AVISO] Hay una instancia activa de SHADOW (PID ${inst.pid}); no se tocó su bloqueo.`
+    : inst.cleaned
+      ? `[OK] Bloqueo obsoleto .shadow-instance.lock limpiado (PID muerto ${inst.pid}).`
+      : '[OK] Sin bloqueo de instancia obsoleto.');
+
+  const sup = cleanStaleLock(path.join(root, '.shadow-supervisor.lock'));
+  report.push(sup.alive
+    ? `[AVISO] Hay un supervisor activo (PID ${sup.pid}).`
+    : sup.cleaned
+      ? `[OK] Bloqueo obsoleto .shadow-supervisor.lock limpiado.`
+      : '[OK] Sin bloqueo de supervisor obsoleto.');
+
+  for (const dir of ['logs', 'temp', 'data', 'config']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  report.push('[OK] Directorios de trabajo verificados (logs, temp, data, config).');
+
+  const integrationFile = path.join(root, 'config', 'integration.json');
+  if (fs.existsSync(integrationFile)) {
+    try {
+      JSON.parse(fs.readFileSync(integrationFile, 'utf8'));
+      report.push('[OK] config/integration.json es JSON válido.');
+    } catch {
+      report.push('[ALERTA] config/integration.json tiene formato inválido; integrationStore lo respaldará al iniciar.');
+    }
+  }
+  report.push('[OK] Sesión baileys_auth_info, .env y base de LA PURGA conservados intactos.');
+  return report;
+}
+
+async function main() {
+  const cmd = String(process.argv[2] || 'status').toLowerCase();
+  if (cmd === 'start') {
+    await runSupervised();
+    return 0;
+  }
+  if (cmd === 'start-bg') {
+    const pid = startBackground();
+    console.log(`[OK] SHADOW iniciado en segundo plano (supervisor PID ${pid}).`);
+    return 0;
+  }
+  if (cmd === 'stop') {
+    await stopControlled();
+    console.log('[OK] SHADOW detenido de forma segura.');
+    return 0;
+  }
+  if (cmd === 'restart') {
+    await stopControlled();
+    const pid = startBackground();
+    console.log(`[OK] SHADOW reiniciado en segundo plano (supervisor PID ${pid}).`);
+    return 0;
+  }
+  if (cmd === 'status') {
+    const inst = readLock(INSTANCE_LOCK);
+    const sup = readLock(SUPERVISOR_LOCK);
+    const port = await resolvePanelPort();
+    const health = await checkHealth(port);
+    console.log(`[SHADOW · Supervisor]`);
+    console.log(`Instancia bot: ${inst?.pid && isAlive(inst.pid) ? `activa (PID ${inst.pid})` : 'detenida'}`);
+    console.log(`Supervisor: ${sup?.pid && isAlive(sup.pid) ? `activo (PID ${sup.pid})` : 'detenido'}`);
+    console.log(`Panel Control Center (127.0.0.1:${port}): ${health.ok ? 'en línea' : 'no responde'}`);
+    return 0;
+  }
+  if (cmd === 'port') {
+    console.log(await resolvePanelPort());
+    return 0;
+  }
+  if (cmd === 'repair') {
+    for (const line of safeRepair()) console.log(line);
+    return 0;
+  }
+  console.log('Uso: node scripts/shadow-supervisor.js <start|start-bg|stop|restart|status|repair>');
+  return 1;
+}
+
+if (require.main === module) {
+  main().then(code => { process.exitCode = code; }).catch(err => {
+    console.error(`[ERROR] ${err.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  assertNoActiveInstance,
+  checkHealth,
+  cleanStaleLock,
+  readLock,
+  resolvePanelPort,
+  runSupervised,
+  safeRepair,
+  startBackground,
+  stopControlled,
+  writeLog,
+};

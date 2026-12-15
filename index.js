@@ -28,6 +28,8 @@ const { installPendingProgress } = require('./utils/pendingProgress');
 const { installFluentFfmpegQueue, runWithPriority } = require('./utils/ffmpegQueue');
 const { dialogService } = require('./core/dialogService');
 const { acquire: acquireInstanceLock } = require('./utils/instanceLock');
+const { startControlCenter } = require('./control-center');
+const { runWithAiContext } = require('./services/aiProvider');
 installFluentFfmpegQueue();
 
 let instanceLock;
@@ -40,6 +42,11 @@ try {
 }
 
 const { purgaPlugin, groupPlugin } = loadPlugins(commandRegistry);
+let controlCenter = null;
+
+function elapsedMs(since) {
+  return Math.max(0, Date.now() - since);
+}
 
 const AUTH_DIR = path.join(__dirname, 'baileys_auth_info');
 const QR_FILE = path.join(__dirname, 'qr.txt');
@@ -235,16 +242,46 @@ async function handleMessage(message, session, source = 'live') {
   }
 
   const body = getMessageContent(message);
-  if (!body) return;
-  const cmd = body.split(/\s+/, 1)[0].toLowerCase();
-  const plugin = commandRegistry.resolve(cmd);
-  if (!plugin || !firstTime(message, session.handledIds)) return;
-
   const isGroup = chatId.endsWith('@g.us');
   const senderId = (message.key.participant || chatId).replace(/:\d+@/, '@');
   const owner = isOwnerMessage(message.key, senderId);
+  const cmd = body ? body.split(/\s+/, 1)[0].toLowerCase() : '';
+  const normalizedCmd = cmd ? cmd.replace(/^[^\p{L}\p{N}]+/u, '#') : '';
+  const policyDecision = cmd && controlCenter?.policyEngine?.evaluateMessage
+    ? controlCenter.policyEngine.evaluateMessage({
+      chatId,
+      isGroup,
+      senderId,
+      key: message.key,
+      owner,
+      cmdToken: cmd,
+    })
+    : null;
+
+  const plugin = policyDecision ? policyDecision.plugin : (cmd ? commandRegistry.resolve(cmd) : null);
+  controlCenter?.bridge?.observeMessage?.({
+    chatId,
+    senderId,
+    phone: [message.key?.participantAlt, message.key?.remoteJidAlt, message.key?.senderPn]
+      .find(v => typeof v === 'string' && v.endsWith('@s.whatsapp.net'))
+      ?.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || null,
+    pushName: message.pushName || null,
+    isGroup,
+    isCommand: !!plugin,
+  });
+  if (!body || !plugin || !firstTime(message, session.handledIds)) return;
+
   const commandLog = describeCommand(message, body, isGroup, session.sock);
-  if (!owner && (plugin.ownerOnly || !isChatAllowed(isGroup, chatId))) return logger.info(commandLog);
+  if (policyDecision && !policyDecision.allowed) {
+    logger.info(`${commandLog} — bloqueado (${policyDecision.reason})`);
+    if (!policyDecision.silent && policyDecision.replyText) {
+      await session.sock.sendMessage(chatId, {
+        text: dialogService.render('permission', policyDecision.replyText),
+      }, { quoted: message }).catch(() => {});
+    }
+    return;
+  }
+  if (!policyDecision && !owner && (plugin.ownerOnly || !isChatAllowed(isGroup, chatId))) return logger.info(commandLog);
 
   const reply = async (txt) => {
     try {
@@ -257,7 +294,7 @@ async function handleMessage(message, session, source = 'live') {
     }
   };
 
-  if (plugin.module && !canUseModule({ module: plugin.module, chatId, isGroup, senderId, key: message.key, owner })) {
+  if (!policyDecision && plugin.module && !canUseModule({ module: plugin.module, chatId, isGroup, senderId, key: message.key, owner })) {
     logger.info(`${commandLog} — módulo ${plugin.module} deshabilitado o no permitido`);
     return reply(`El módulo ${plugin.module} no está habilitado para este chat.`);
   }
@@ -265,10 +302,10 @@ async function handleMessage(message, session, source = 'live') {
   const checkLimit = () => checkRateLimit(limitId(message.key, senderId), {
     chatId,
     isGroup,
-    heavy: HEAVY_COMMANDS.has(cmd) || (STICKER_COMMANDS.has(cmd) && !!findLink(body)),
-    sticker: STICKER_COMMANDS.has(cmd),
+    heavy: HEAVY_COMMANDS.has(normalizedCmd) || (STICKER_COMMANDS.has(normalizedCmd) && !!findLink(body)),
+    sticker: STICKER_COMMANDS.has(normalizedCmd),
     exempt: owner,
-    full: getSetting('rateLimit') !== false,
+    full: policyDecision ? policyDecision.effectiveRateLimit : getSetting('rateLimit') !== false,
   });
   let limit = checkLimit();
   for (let i = 0; i < COOLDOWN_RETRIES && limit.limited && WAIT_REASONS.has(limit.reason); i++) {
@@ -285,9 +322,22 @@ async function handleMessage(message, session, source = 'live') {
   if (plugin.logsCommand) message.commandLog = commandLog;
   else logger.info(commandLog);
 
+  if (policyDecision?.effectivePrefix) message.effectivePrefix = policyDecision.effectivePrefix;
+  const startedAtMs = Date.now();
   try {
-    const run = () => withConnectedSocket(session, sock => plugin.handler(message, sock, reply, isGroup, body, owner));
+    const run = () => withConnectedSocket(session, sock =>
+      runWithAiContext({ provider: policyDecision?.effectiveAiProvider }, () =>
+        plugin.handler(message, sock, reply, isGroup, body, owner),
+      ),
+    );
     await (owner ? runWithPriority(run) : run());
+    controlCenter?.bridge?.recordCommandExecution?.({
+      command: cmd,
+      module: plugin.module || plugin.id || 'core',
+      groupJid: isGroup ? chatId : null,
+      durationMs: elapsedMs(startedAtMs),
+      ok: true,
+    });
     notifications.notify('activity', `Comando ${plugin.id || plugin.command} ejecutado en ${isGroup ? 'grupo' : 'chat privado'}.`, {
       key: `activity:${chatId}:${plugin.id || plugin.command}`,
     });
@@ -297,6 +347,14 @@ async function handleMessage(message, session, source = 'live') {
       });
     }
   } catch (e) {
+    controlCenter?.bridge?.recordCommandExecution?.({
+      command: cmd,
+      module: plugin.module || plugin.id || 'core',
+      groupJid: isGroup ? chatId : null,
+      durationMs: elapsedMs(startedAtMs),
+      ok: false,
+      error: e,
+    });
     logger.error(`Error ejecutando ${cmd}: ${e?.stack || e}`);
     notifications.notify('errors', `Error en ${plugin.id || plugin.command}: ${e?.message || e}`, { key: `command:${plugin.id || plugin.command}:${e?.name || 'Error'}` });
   }
@@ -451,6 +509,7 @@ async function connectToWhatsApp() {
         const code = error?.output?.statusCode ?? error?.data?.reason ?? error?.statusCode;
         const loggedOut = code === DisconnectReason.loggedOut;
         logger.warn(`Conexión cerrada. Código: ${code}. Detalle: ${error?.message || 'sin detalle'}.`);
+        controlCenter?.bridge?.updateConnection?.({ connected: false, code: code ?? null });
         notifications.notify('connection', `Conexión cerrada (código ${code ?? 'desconocido'}).`, { key: `connection-closed:${code ?? 'unknown'}` });
         if (code === 403) logger.error('Código 403: WhatsApp suspendió este número.');
         if (code === 401 || code === 403) activeSession.sock.noReconnectForAuth = true;
@@ -490,6 +549,8 @@ async function connectToWhatsApp() {
         if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         try { fs.unlinkSync(QR_FILE); } catch {}
         logger.info('Bot Conectado');
+        controlCenter?.bridge?.updateConnection?.({ connected: true });
+        Promise.resolve(controlCenter?.bridge?.syncDirectoryFromSocket?.()).catch(() => {});
         startTempCleaner();
         notifications.setSocket(currentSock);
         if (reconnecting) notifications.notify('connection', 'Conexión de WhatsApp restablecida.', { key: 'connection-restored' });
@@ -555,11 +616,33 @@ function gracefulShutdown(signal) {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   try { activeSession.sock?.ev?.removeAllListeners?.(); } catch {}
   try { activeSession.sock?.end?.(undefined); } catch {}
-  try { instanceLock?.release(); } catch {}
-  setTimeout(() => process.exit(42), 1500);
+  try { purgaPlugin?.getService?.()?.store?.flush?.(); } catch {}
+  try { commandRegistry.findPlugin('ai')?.flushMemory?.(); } catch {}
+  Promise.resolve(controlCenter?.stop?.()).catch(() => {}).finally(() => {
+    try { instanceLock?.release(); } catch {}
+    setTimeout(() => process.exit(42), 1500);
+  });
 }
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
+if (process.env.SHADOW_PANEL_ENABLED !== '0') {
+  Promise.resolve(startControlCenter({
+    store: integrationStore,
+    registry: commandRegistry,
+    notificationCenter: notifications,
+    getSession: () => activeSession,
+    getReconnectAttempts: () => reconnectAttempts,
+    purgaService: purgaPlugin?.getService?.(),
+  })).then(instance => {
+    controlCenter = instance;
+    if (instance?.listening) {
+      logger.info(`[SHADOW CONTROL CENTER] Panel activo en http://${instance.listening.host}:${instance.listening.port}`);
+    }
+  }).catch(error => {
+    logger.error(`[SHADOW CONTROL CENTER] No se pudo iniciar el servidor web: ${error?.message || error}`);
+  });
+}
 
 console.log('Si encuentras un error, avísalo en https://github.com/opgbl/botstickers/issues\n');
 connectToWhatsApp();

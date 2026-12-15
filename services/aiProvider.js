@@ -1,6 +1,26 @@
 'use strict';
 
+const { AsyncLocalStorage } = require('async_hooks');
 const { resolveWakafyConfig, fetchJson, WakafyError } = require('./wakafyClient');
+
+const aiRequestContext = new AsyncLocalStorage();
+const aiObservers = new Set();
+
+function runWithAiContext(context, fn) {
+  return aiRequestContext.run(context || {}, fn);
+}
+
+function subscribeAiMetrics(fn) {
+  if (typeof fn !== 'function') return () => {};
+  aiObservers.add(fn);
+  return () => aiObservers.delete(fn);
+}
+
+function emitAiMetric(metric) {
+  for (const fn of aiObservers) {
+    try { fn(metric); } catch {}
+  }
+}
 
 const MAX_BODY_BYTES = 250_000;
 const MAX_OUTPUT_CHARS = 12_000;
@@ -115,7 +135,18 @@ async function askAI(messages, {
   timeoutMs = 120_000,
 } = {}) {
   if (typeof fetchImpl !== 'function') throw new AIProviderError('Este entorno de Node.js no ofrece fetch.');
-  const provider = String(env.AI_PROVIDER || 'openai-compatible').toLowerCase();
+  const contextualProvider = aiRequestContext.getStore()?.provider;
+  const provider = String(contextualProvider || env.AI_PROVIDER || 'openai-compatible').toLowerCase();
+  const startedAt = Date.now();
+  const contextChars = Array.isArray(messages) ? messages.reduce((sum, m) => sum + String(m?.content || '').length, 0) : 0;
+  const recordMetric = (ok, extra = {}) => emitAiMetric({
+    provider,
+    durationMs: Date.now() - startedAt,
+    contextChars,
+    ok,
+    ...extra,
+  });
+
   if (provider === 'groq') {
     const apiKey = String(env.GROQ_API_KEY || '').trim();
     if (!apiKey) throw new AIProviderError('Falta GROQ_API_KEY para usar Groq como proveedor de IA.');
@@ -129,8 +160,17 @@ async function askAI(messages, {
         messages,
         max_tokens: 400,
       }, fetchImpl, timeoutMs);
-      return extractCompatibleText(result);
+      const text = extractCompatibleText(result);
+      recordMetric(true, {
+        model,
+        outputChars: text.length,
+        promptTokens: result?.usage?.prompt_tokens ?? null,
+        completionTokens: result?.usage?.completion_tokens ?? null,
+        totalTokens: result?.usage?.total_tokens ?? null,
+      });
+      return text;
     } catch (error) {
+      recordMetric(false, { model, status: error?.status || null });
       if (error instanceof AIProviderError) {
         if (error.status === 401) error.userMsg = 'Groq rechazó GROQ_API_KEY. Configura una clave válida.';
         if (error.status === 403) error.userMsg = 'Groq no autorizó la operación con esta clave.';
@@ -145,12 +185,26 @@ async function askAI(messages, {
     const apiKey = env.OPENAI_API_KEY;
     const base = providerUrl(env.OPENAI_BASE_URL || 'https://api.openai.com/v1', 'OPENAI_BASE_URL');
     const url = new URL('chat/completions', base.href.endsWith('/') ? base : `${base.href}/`);
-    const result = await postJsonWithRetry(url, apiKey ? { authorization: `Bearer ${apiKey}` } : {}, {
-      model: env.OPENAI_MODEL || 'gpt-4o-mini',
-      messages,
-      max_tokens: 400,
-    }, fetchImpl, timeoutMs);
-    return extractCompatibleText(result);
+    const model = env.OPENAI_MODEL || 'gpt-4o-mini';
+    try {
+      const result = await postJsonWithRetry(url, apiKey ? { authorization: `Bearer ${apiKey}` } : {}, {
+        model,
+        messages,
+        max_tokens: 400,
+      }, fetchImpl, timeoutMs);
+      const text = extractCompatibleText(result);
+      recordMetric(true, {
+        model,
+        outputChars: text.length,
+        promptTokens: result?.usage?.prompt_tokens ?? null,
+        completionTokens: result?.usage?.completion_tokens ?? null,
+        totalTokens: result?.usage?.total_tokens ?? null,
+      });
+      return text;
+    } catch (error) {
+      recordMetric(false, { model, status: error?.status || null });
+      throw error;
+    }
   }
   if (provider === 'wakafy') {
     try {
@@ -163,8 +217,11 @@ async function askAI(messages, {
         retries: 2,
       });
       if (typeof result?.text !== 'string' || !result.text.trim()) throw new AIProviderError('Wakafy no devolvió texto.');
-      return result.text.trim().slice(0, MAX_OUTPUT_CHARS);
+      const text = result.text.trim().slice(0, MAX_OUTPUT_CHARS);
+      recordMetric(true, { model: config.aiModel, outputChars: text.length });
+      return text;
     } catch (error) {
+      recordMetric(false, { status: error?.status || null });
       if (error instanceof WakafyError) throw new AIProviderError(error.message, error.status);
       throw error;
     }
@@ -172,4 +229,12 @@ async function askAI(messages, {
   throw new AIProviderError(`Proveedor de IA no soportado: ${provider}.`);
 }
 
-module.exports = { AIProviderError, askAI, extractCompatibleText, MAX_BODY_BYTES, MAX_OUTPUT_CHARS };
+module.exports = {
+  AIProviderError,
+  askAI,
+  extractCompatibleText,
+  runWithAiContext,
+  subscribeAiMetrics,
+  MAX_BODY_BYTES,
+  MAX_OUTPUT_CHARS,
+};

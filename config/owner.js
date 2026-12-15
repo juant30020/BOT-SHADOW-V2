@@ -69,16 +69,37 @@ function isOwner(senderId) {
 const AUTH_DIR = path.join(__dirname, '..', 'baileys_auth_info');
 
 /** Número real detrás de un LID (WhatsApp oculta el número), según el mapeo que guarda Baileys. */
-function phoneFromLid(jid) {
+function phoneFromLid(jid, authDir = AUTH_DIR) {
   const s = String(jid || '');
   if (!s.endsWith('@lid')) return null;
   const lid = cleanNumber(s.split('@')[0].split(':')[0]);
   if (!lid) return null;
   try {
-    return cleanNumber(JSON.parse(fs.readFileSync(path.join(AUTH_DIR, `lid-mapping-${lid}_reverse.json`), 'utf8')));
+    return cleanNumber(JSON.parse(fs.readFileSync(path.join(authDir, `lid-mapping-${lid}_reverse.json`), 'utf8')));
   } catch {
     return null;
   }
+}
+
+/** Evaluador aislado de propietario único, reutilizable en pruebas sin leer la configuración viva. */
+function createOwnerEvaluator({ central = null, env = '', saved = [], authDir = AUTH_DIR } = {}) {
+  const resolved = resolveOwnerCandidates({ central, env, saved });
+  const owners = resolved.owner ? [resolved.owner] : [];
+  const checkOwner = (senderId) => {
+    const normalized = cleanNumber(String(senderId || '').split('@')[0].split(':')[0]);
+    return !!normalized && owners.includes(normalized);
+  };
+  const checkOwnerMessage = (key, senderId) => {
+    const list = [senderId, key?.participantAlt, key?.remoteJidAlt, key?.senderPn, phoneFromLid(senderId, authDir)];
+    return list.some((c) => c && checkOwner(c));
+  };
+  return {
+    owners,
+    conflict: resolved.conflict,
+    candidates: resolved.candidates,
+    isOwner: checkOwner,
+    isOwnerMessage: checkOwnerMessage,
+  };
 }
 
 /**
@@ -102,6 +123,7 @@ module.exports = {
   OWNER_CONFLICT,
   cleanNumber,
   resolveOwnerCandidates,
+  createOwnerEvaluator,
   isOwner,
   isOwnerMessage,
   isOwnerNumberMessage,

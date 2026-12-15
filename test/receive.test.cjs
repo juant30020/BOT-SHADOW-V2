@@ -106,6 +106,12 @@ async function startBot(onCommand = noop) {
     './utils/instanceLock': {
       acquire: () => ({ release: noop }),
     },
+    './control-center': {
+      startControlCenter: async () => ({ bridge: {}, stop: async () => {} }),
+    },
+    './services/aiProvider': {
+      runWithAiContext: (_ctx, fn) => fn(),
+    },
   };
   vm.runInNewContext(indexSource, {
     __dirname: root,

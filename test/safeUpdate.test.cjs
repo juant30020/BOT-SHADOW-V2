@@ -51,6 +51,7 @@ test('protege nuevos módulos, configuración, notificaciones y sesión contra a
     'core/accessControl.js', 'services/aiProvider.js', 'notifications/service.js',
     'config/integration.json', 'config/soundStickers.json', 'config/update.json',
     '.env', 'baileys_auth_info/creds.json', 'data/ai-memory.json',
+    'backups/SHADOW-20261215.zip', 'control-center/server.js',
   ]) assert.equal(isProtected(file), true, file);
 });
 test('no ejecuta merge cuando la inspección bloquea la actualización', () => {

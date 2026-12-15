@@ -136,12 +136,14 @@ function createMenuPlugin({ registry = commandRegistry, store = integrationStore
       return reply('Los comandos están deshabilitados para este chat.');
     }
     const config = store.get();
+    const effectivePrefix = message?.effectivePrefix || config.prefixes[0];
+    const effectivePrefixes = [effectivePrefix];
     const words = body.trim().split(/\s+/);
     const action = commandName(words[1] || '');
     const query = words.slice(2).join(' ').trim();
     let items = commandItems(registry, { owner, chatId, isGroup, config });
     if (action === 'buscar' || action === 'search') {
-      if (!query) return reply('Escribe qué comando quieres buscar. Ejemplo: `#menu buscar sticker`.');
+      if (!query) return reply(`Escribe qué comando quieres buscar. Ejemplo: \`${effectivePrefix}menu buscar sticker\`.`);
       const needle = query.toLocaleLowerCase();
       items = items.filter(item =>
         `${item.token} ${item.description} ${item.category} ${item.usage}`.toLocaleLowerCase().includes(needle),
@@ -150,33 +152,35 @@ function createMenuPlugin({ registry = commandRegistry, store = integrationStore
       return reply([
         `*SHADOW · Resultados para "${query}"*`,
         '',
-        ...items.slice(0, PAGE_SIZE).map(item => formatEntry(item, config.prefixes, config)),
+        ...items.slice(0, PAGE_SIZE).map(item => formatEntry(item, effectivePrefixes, config)),
         items.length > PAGE_SIZE ? `\nHay ${items.length - PAGE_SIZE} resultados más. Usa una búsqueda más específica.` : '',
       ].filter(Boolean).join('\n\n'));
     }
 
     if (action === 'pagina' || action === 'page') {
       const page = Number.parseInt(words[2], 10);
-      if (!Number.isInteger(page) || page < 1) return reply('Uso: `#menu pagina <número>`.');
+      if (!Number.isInteger(page) || page < 1) return reply(`Uso: \`${effectivePrefix}menu pagina <número>\`.`);
       const start = (page - 1) * PAGE_SIZE;
       if (start >= items.length) return reply(`La página debe estar entre 1 y ${Math.max(1, Math.ceil(items.length / PAGE_SIZE))}.`);
-      return reply(formatPage(items, config.prefixes, page));
+      return reply(formatPage(items, effectivePrefixes, page));
     }
 
     if (words[1]) {
       const target = words[1].toLowerCase();
-      const plugin = registry.resolve(target) || registry.resolve(`${config.prefixes[0]}${commandName(target)}`);
-      if (!plugin) return reply(`No existe el comando "${target}". Usa \`#menu\` para consultar la lista.`);
+      const plugin = registry.resolve(target)
+        || (typeof registry.resolveWithPrefix === 'function' ? registry.resolveWithPrefix(target, effectivePrefix) : null)
+        || registry.resolve(`${config.prefixes[0]}${commandName(target)}`);
+      if (!plugin) return reply(`No existe el comando "${target}". Usa \`${effectivePrefix}menu\` para consultar la lista.`);
       const item = items.find(entry => entry.plugin === plugin && entry.token.toLowerCase() === target)
         || items.find(entry => entry.plugin === plugin);
       if (!item) return reply(`El comando "${target}" está deshabilitado o no está permitido en este chat.`);
-      return reply(formatEntry(item, config.prefixes, config));
+      return reply(formatEntry(item, effectivePrefixes, config));
     }
 
     if (!owner && isGroup && getSetting('groups') === false) {
       return reply('Los comandos están deshabilitados para este grupo.');
     }
-    return reply(formatPage(items, config.prefixes, 1));
+    return reply(formatPage(items, effectivePrefixes, 1));
   }
 
   return {
@@ -196,18 +200,19 @@ function formatPage(items, prefixes, page) {
     if (!groups.has(item.category)) groups.set(item.category, []);
     groups.get(item.category).push(item);
   }
+  const prefix = prefixes[0];
   const lines = [
     '*SHADOW · Centro de comandos*',
     `Página ${page}/${totalPages} · ${items.length} comandos visibles`,
-    `Prefijo: ${prefixes[0]}`,
+    `Prefijo: ${prefix}`,
     '',
     ...[...groups.entries()].flatMap(([category, entries]) => [
       `*${category.toLocaleUpperCase()}*`,
-      ...entries.map(item => `• \`${item.token}\` — ${item.description}`),
+      ...entries.map(item => `• \`${prefix}${commandName(item.token)}\` — ${item.description}`),
       '',
     ]),
-    'Ayuda individual: `#menu <comando>` · Buscar: `#menu buscar <texto>`',
-    totalPages > 1 ? `Siguiente: \`#menu pagina ${Math.min(page + 1, totalPages)}\`` : '',
+    `Ayuda individual: \`${prefix}menu <comando>\` · Buscar: \`${prefix}menu buscar <texto>\``,
+    totalPages > 1 ? `Siguiente: \`${prefix}menu pagina ${Math.min(page + 1, totalPages)}\`` : '',
     `_Stickers de video: hasta ${stickerSeconds(false)} s para usuarios._`,
   ];
   return lines.filter(Boolean).join('\n');

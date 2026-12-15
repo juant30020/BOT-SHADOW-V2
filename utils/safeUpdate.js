@@ -9,12 +9,15 @@ const ROOT = path.join(__dirname, '..');
 
 // El código de LA PURGA viaja versionado por origin; los datos locales no.
 const PROTECTED_PATHS = [
-  'purga/data/', 'datos/', 'data/', 'temp/', 'baileys_auth_info/',
+  'purga/data/', 'datos/', 'data/', 'temp/', 'baileys_auth_info/', 'backups/',
   'config/purga.json', 'config/purga/', 'config/integration.json',
   'config/settings.json', 'config/owners.json', 'config/soundStickers.json',
   'config/update.json',
-  'core/', 'services/', 'notifications/', 'plugins/modules.js', 'plugins/ai.js',
+  'core/', 'services/', 'notifications/', 'control-center/', 'plugins/modules.js', 'plugins/ai.js',
   'plugins/downloads.js', 'plugins/hd.js', 'plugins/groups.js',
+  'scripts/shadow-supervisor.js', 'scripts/windows-task-scheduler.ps1', 'scripts/benchmark-optimizations.js',
+  'SHADOW-MENU.bat', 'SHADOW-INICIAR.bat', 'SHADOW-PANEL.bat', 'SHADOW-DETENER.bat',
+  'SHADOW-DIAGNOSTICO.bat', 'SHADOW-RESPALDO.bat', 'SHADOW-REPARAR.bat',
   '.env',
 ];
 const PROTECTED_DATABASE = /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3)$/i;
