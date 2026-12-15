@@ -100,3 +100,11 @@ test('el mensaje enviado contiene un sticker con sus dimensiones reales y su pis
   assert.equal(visual.audioMessage.directPath, '/audio');
   assert.equal(visual.audioMessage.seconds, 1);
 });
+
+test('parseOverlayText y #s+a respetan cualquier prefijo global configurado', () => {
+  const { parseOverlayText } = require('../plugins/stickers');
+  assert.equal(parseOverlayText('#s "hola mundo"'), 'hola mundo');
+  assert.equal(parseOverlayText('!s "hola mundo"'), 'hola mundo');
+  assert.equal(parseOverlayText('!s+a texto libre'), 'texto libre');
+  assert.equal(parseOverlayText('!s'), null);
+});

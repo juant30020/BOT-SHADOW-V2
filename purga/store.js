@@ -13,7 +13,13 @@ function loadSql() {
 }
 
 class PurgaStore {
-  constructor(file = DB_FILE) { this.file = file; this.db = null; }
+  constructor(file = DB_FILE, { saveDebounceMs = 200 } = {}) {
+    this.file = file;
+    this.db = null;
+    this.saveDebounceMs = saveDebounceMs;
+    this.dirty = false;
+    this.saveTimer = null;
+  }
 
   async open() {
     if (this.db) return this;
@@ -33,31 +39,80 @@ class PurgaStore {
   }
 
   save() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (!this.db) return;
     const temp = `${this.file}.tmp`;
     fs.writeFileSync(temp, Buffer.from(this.db.export()));
     try { fs.renameSync(temp, this.file); } catch { fs.copyFileSync(temp, this.file); fs.unlinkSync(temp); }
+    this.dirty = false;
   }
-  run(sql, params = []) { this.db.run(sql, params); const changes = this.db.getRowsModified(); this.save(); return changes; }
+
+  flush() {
+    if (this.dirty && this.db) this.save();
+  }
+
+  scheduleSave() {
+    this.dirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      if (this.dirty && this.db) this.save();
+    }, this.saveDebounceMs);
+    this.saveTimer.unref?.();
+  }
+
+  close() {
+    this.flush();
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+    }
+  }
+
+  run(sql, params = [], { immediate = true } = {}) {
+    this.db.run(sql, params);
+    const changes = this.db.getRowsModified();
+    if (immediate) this.save();
+    else this.scheduleSave();
+    return changes;
+  }
   all(sql, params = []) { const stmt = this.db.prepare(sql); stmt.bind(params); const rows = []; while (stmt.step()) rows.push(stmt.getAsObject()); stmt.free(); return rows; }
   one(sql, params = []) { return this.all(sql, params)[0] || null; }
-  log(eventId, action, detail, at = Date.now()) { this.run('INSERT INTO history(event_id, at, action, detail) VALUES(?,?,?,?)', [eventId || null, at, action, detail]); }
+  log(eventId, action, detail, at = Date.now()) { this.run('INSERT INTO history(event_id, at, action, detail) VALUES(?,?,?,?)', [eventId || null, at, action, detail], { immediate: false }); }
   setGroup(role, jid, at = Date.now()) { this.run('INSERT OR REPLACE INTO groups(role,jid,updated_at) VALUES(?,?,?)', [role, jid, at]); }
   getGroups() { return Object.fromEntries(this.all('SELECT role,jid,updated_at FROM groups').map(row => [row.role, row])); }
   getActive() { return this.one("SELECT * FROM events WHERE status='active' ORDER BY id DESC LIMIT 1"); }
   getLatest() { return this.one('SELECT * FROM events ORDER BY id DESC LIMIT 1'); }
   getEvent(id) { return this.one('SELECT * FROM events WHERE id=?', [id]); }
   createEvent({ principalJid, adminJid, owner, startedAt, endsAt, participants }) {
-    this.run('INSERT INTO events(principal_jid,admin_jid,owner,status,started_at,ends_at) VALUES(?,?,?,?,?,?)', [principalJid, adminJid, owner, 'active', startedAt, endsAt]);
-    const event = this.one('SELECT * FROM events ORDER BY id DESC LIMIT 1');
-    for (const participant of participants) this.run('INSERT INTO participants(event_id,jid,is_admin,joined_at) VALUES(?,?,?,?)', [event.id, participant.id, participant.admin ? 1 : 0, startedAt]);
-    this.log(event.id, 'inicio', `Participantes congelados: ${participants.length}`, startedAt);
-    return event;
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      this.db.run('INSERT INTO events(principal_jid,admin_jid,owner,status,started_at,ends_at) VALUES(?,?,?,?,?,?)', [principalJid, adminJid, owner, 'active', startedAt, endsAt]);
+      const event = this.one('SELECT * FROM events ORDER BY id DESC LIMIT 1');
+      for (const participant of participants) {
+        this.db.run('INSERT INTO participants(event_id,jid,is_admin,joined_at) VALUES(?,?,?,?)', [event.id, participant.id, participant.admin ? 1 : 0, startedAt]);
+      }
+      this.db.run('INSERT INTO history(event_id, at, action, detail) VALUES(?,?,?,?)', [event.id, startedAt, 'inicio', `Participantes congelados: ${participants.length}`]);
+      this.db.run('COMMIT');
+      this.save();
+      return event;
+    } catch (error) {
+      try { this.db.run('ROLLBACK'); } catch {}
+      throw error;
+    }
   }
   markActivity(eventId, jid, messageId, at, source) {
-    if (!messageId || this.run('INSERT OR IGNORE INTO message_ids(event_id,message_id,seen_at,source) VALUES(?,?,?,?)', [eventId, messageId, at, source]) === 0) return false;
+    if (!messageId || this.run('INSERT OR IGNORE INTO message_ids(event_id,message_id,seen_at,source) VALUES(?,?,?,?)', [eventId, messageId, at, source], { immediate: false }) === 0) return false;
     const member = this.one('SELECT * FROM participants WHERE event_id=? AND jid=?', [eventId, jid]);
     if (!member || member.excluded_at) return false;
-    this.run('UPDATE participants SET messages=messages+1, active_at=COALESCE(active_at, ?) WHERE event_id=? AND jid=?', [at, eventId, jid]);
+    this.run('UPDATE participants SET messages=messages+1, active_at=COALESCE(active_at, ?) WHERE event_id=? AND jid=?', [at, eventId, jid], { immediate: false });
     return true;
   }
   exclude(eventId, jid, reason, at = Date.now()) { return this.run('UPDATE participants SET excluded_at=?, exclusion_reason=? WHERE event_id=? AND jid=? AND excluded_at IS NULL', [at, reason || 'Exclusión autorizada', eventId, jid]); }

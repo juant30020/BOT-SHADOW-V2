@@ -7,6 +7,7 @@ const ffmpeg = require('fluent-ffmpeg');
 const webp = require('node-webpmux');
 const logger = require('../utils/logger');
 const { getSetting, STICKER_SECONDS, stickerSeconds } = require('../config/settings');
+const { commandName } = require('../core/commandRegistry');
 const { downloadContentFromMessage } = require('../utils/baileys');
 const { sendReaction, getMessageContent, unwrapMessage, filepathTemp } = require('../utils/common');
 const { sendSoundSticker } = require('../utils/soundSticker');
@@ -163,9 +164,13 @@ function buildDrawtextFilter(text) {
 }
 
 function parseOverlayText(body) {
-  const match = body.match(/^#s(?:ticker|tiker|\+a)?\s+["“”]([^"“”]+)["“”]/iu)
-    || body.match(/^#s(?:ticker|tiker|\+a)?\s+(.+)/iu);
-  return match?.[1]?.trim() || null;
+  const text = String(body || '').trim();
+  const token = text.split(/\s+/, 1)[0];
+  if (!token) return null;
+  const rest = text.slice(token.length).trim();
+  if (!rest) return null;
+  const quoted = rest.match(/^["“”]([^"“”]+)["“”]/u);
+  return (quoted ? quoted[1] : rest).trim() || null;
 }
 
 function getQuotedMessage(m) {
@@ -537,7 +542,7 @@ const sizeText = (bytes) => `*⚠️ Límite de tamaño excedido*\n\n› Tamaño
 const handler = async (message, sock, reply, _isGroup, _body, owner = false) => {
   const jid = message.key.remoteJid;
   const body = getMessageContent(message);
-  const withSound = body.split(/\s+/, 1)[0].toLowerCase() === '#s+a';
+  const withSound = commandName(body.split(/\s+/, 1)[0]) === 's+a';
   const senderId = (message.key.participant || jid).replace(/:\d+@/, '@');
   const creatorName = message.pushName || senderId.split('@')[0];
   const maxSeconds = stickerSeconds(owner);
@@ -597,4 +602,4 @@ const loggedHandler = async (message, ...rest) => {
   }
 };
 
-module.exports = { command: '#s', aliases: ['#sticker', '#stiker', '#s+a'], handler: loggedHandler, logsCommand: true };
+module.exports = { command: '#s', aliases: ['#sticker', '#stiker', '#s+a'], handler: loggedHandler, logsCommand: true, parseOverlayText };

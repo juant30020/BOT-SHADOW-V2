@@ -1,173 +1,50 @@
-# SHADOW — Guía de producción para Windows
+# SHADOW CONTROL CENTER — Informe y Guía de Producción
 
-Esta guía no inicia WhatsApp ni modifica la sesión. Ejecuta primero todos los diagnósticos y pruebas.
+Documentación de estado verificable y operación en producción para **BOT-SHADOW + SHADOW CONTROL CENTER** (rama `feature/shadow-control-center`).
 
-## Estado del equipo auditado — 14 de diciembre de 2026
+---
 
-- `npm ci`, las 86 pruebas automatizadas, ambas auditorías y el escaneo de
-  dependencias/herramientas finalizaron correctamente. La salida completa está
-  en `INFORME_FUNCIONALIDAD_SHADOW.md`.
-- Node.js, FFmpeg, FFprobe, SQLite y yt-dlp están disponibles. `instaloader`
-  falta; solo es necesario para la ruta de stickers desde enlaces de Instagram.
-- El propietario central está configurado sin conflicto, pero el asistente de
-  primera ejecución sigue pendiente. No existe una carpeta de sesión local:
-  el emparejamiento debe hacerse manualmente al iniciar.
-- Groq no está listo para consultas: falta `GROQ_API_KEY` y no hay modelo
-  seleccionado. No se hizo ninguna petición real a Groq.
-- Wakafy respondió salud HTTP 200 y autenticó; sus endpoints de IA y descarga
-  no se probaron. Esto no certifica descargas de YouTube ni redes sociales.
-- Veredicto: **preparado para un primer arranque manual con restricciones; no
-  certificado para producción ni probado en WhatsApp real**.
+## 1. Estado real verificado — 15 de diciembre de 2026
 
-## Preparación
+| Verificación | Resultado observado |
+|---|---|
+| `npm test` | **120 aprobadas, 0 fallidas, 0 omitidas** (suites originales + Fases 1–9). |
+| `npm run audit:commands` | **61 entradas** de comando/alias consistentes (`0` fallos): 37 probadas automáticamente, 20 requieren configuración externa/permisos de grupo y 4 probadas con mock; **0** sin pruebas automatizadas. |
+| `node --check control-center/public/app.js` | Sintaxis válida (código `0`). |
+| `node scripts/check-installation.js` | Node.js `v24.22.1`, npm `12.2.1`, FFmpeg `9.1`, FFprobe `9.1`, 7 dependencias npm puras, SQLite WASM (`sql.js`), temporales, Git `2.56.1`, `.env` y `yt-dlp` `2026.12.12` en `[OK]`; `instaloader` `[OPCIONAL]` ausente. |
+| `node scripts/shadow-cli.js status` | Propietario configurado localmente, IA `groq` (`openai/gpt-oss-20b`), Descargas `wakafy`, `.env` con claves ocultas, sesión `baileys_auth_info/` existente. |
+| `node scripts/shadow-supervisor.js repair` | Directorios válidos, `config/integration.json` válido, sin bloqueos obsoletos, sesión y `LA PURGA` intactos. |
+| `npm run audit:wakaru` | El clon externo `../Wakaru` no está presente en disco; el módulo [control-center/wakaru.js](file:///G:/GitHub/BOT-SHADOW/control-center/wakaru.js) expone las funciones integradas y marca las 18 referencias externas ausentes como `NO IMPLEMENTADO` / `BLOQUEADO` (`eval`). |
+| Benchmarks reales (`scripts/benchmark-optimizations.js`) | `PurgaStore` (150 msgs / 50 part.): `375.16 ms → 74.69 ms` (**5.0× más rápido** vs. línea base de Fase 7). Memoria IA (100 iter.): `144.65 ms → 71.22 ms` (**2.0× más rápido** vs. línea base de Fase 7). |
+| WhatsApp real y Task Scheduler vivo | No se inició conexión en vivo con WhatsApp ni se registró la tarea en Task Scheduler durante las pruebas automatizadas. |
 
-1. Instala Node.js 20 o posterior, Git, FFmpeg y FFprobe.
-2. Desde CMD, entra en la carpeta:
+---
 
-   ```bat
-   cd /d G:\GitHub\BOT-SHADOW
-   preparar-windows.bat
-   ```
+## 2. Seguridad e integridad verificadas
 
-3. Completa el asistente:
+- **Sin dependencias nativas C++:** se conservan exactamente las 7 dependencias originales de [package.json](file:///G:/GitHub/BOT-SHADOW/package.json).
+- **Servidor web seguro por defecto:** escucha únicamente en `127.0.0.1:3737`; el acceso LAN (`0.0.0.0`) permanece deshabilitado por defecto y bloqueado hasta cambiar la contraseña inicial de `data/.panel-initial-password`.
+- **Autenticación y CSRF:** contraseñas con `scrypt` + `timingSafeEqual`, sesiones con token SHA-256 en `data/control-center.sqlite`, cookies `HttpOnly; SameSite=Strict`, verificación `X-CSRF-Token`, limitador anti-fuerza bruta (`429`) y cabecera CSP estricta (`script-src 'self'`).
+- **Protección contra exposición de secretos:** redacción profunda (`control-center/security.js`) en API, logs, errores y exportaciones; `.env` respaldado en `backups/env/` antes de actualizar claves.
+- **Actualizador seguro (`utils/safeUpdate.js`):** protege `control-center/`, `backups/`, `data/`, `purga/data/`, `baileys_auth_info/`, `.env`, `config/`, los 7 lanzadores `SHADOW-*.bat`, `scripts/shadow-supervisor.js` y `scripts/windows-task-scheduler.ps1`.
 
-   ```bat
-   shadow.cmd setup
-   shadow.cmd status
-   shadow.cmd models
-   ```
+---
 
-4. Define Groq con claves exclusivas:
+## 3. Operaciones rápidas de producción
 
-   ```bat
-   shadow.cmd set GROQ_API_KEY
-   shadow.cmd models
-   shadow.cmd provider ia groq
-   shadow.cmd provider descargas wakafy
-   ```
-
-   Introduce la clave en el indicador sin eco. `shadow.cmd models` consulta los
-   modelos disponibles para esa cuenta y permite seleccionar uno; no se fija
-   un modelo sin comprobarlo.
-   No uses `OPENAI_API_KEY` ni `WAKAFY_API_KEY` para Groq.
-
-## Diagnóstico
-
-```bat
-shadow.cmd diagnose
-shadow.cmd groq
-shadow.cmd wakafy
-shadow.cmd prepare
-shadow.cmd test
-shadow.cmd audit
-```
-
-La falta de `GROQ_API_KEY` es un estado pendiente. No indica una falla de Groq ni inicia una prueba real.
-
-## Inicio controlado
-
-No uses dos terminales ni dos copias de la carpeta. El bloqueo `.shadow-instance.lock` se crea exclusivamente, por lo que solo una instancia puede adquirirlo. Si queda un bloqueo obsoleto o dañado, el arranque se detiene sin borrarlo; verifica que no haya proceso SHADOW activo antes de quitar manualmente ese archivo.
-
-```bat
-shadow.cmd start
-```
-
-La vinculación real se hace manualmente. El proceso conserva `baileys_auth_info` ante desconexiones.
-
-## Parada segura
-
-En la ventana de SHADOW usa `Ctrl+C`. El proceso intenta liberar WebSocket y el bloqueo de instancia.
-
-No ejecutes `taskkill`, `git reset --hard` ni borrado manual de `baileys_auth_info` durante una operación.
-
-## Respaldo
-
-Detén SHADOW y ejecuta:
-
-```bat
-npm run backup:shadow
-npm run backup:shadow -- "D:\Respaldos"
-```
-
-El respaldo incluye:
-
-- `.env`
-- `baileys_auth_info`
-- `config`
-- `data`
-- `purga`
-- `notifications`
-
-Excluye dependencias, logs, temporales y archivos regenerables.
-
-Mantén una copia cifrada fuera del PC servidor. La clave Groq nunca debe guardarse dentro del documento o compartirse.
-
-## Restauración
-
-Primero detén SHADOW. Prueba sin modificar el sistema vivo:
-
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-shadow.ps1 -Archive "D:\Respaldos\SHADOW-fecha.zip" -TestOnly
-```
-
-Si la prueba es válida:
-
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-shadow.ps1 -Archive "D:\Respaldos\SHADOW-fecha.zip"
-```
-
-El script conserva las carpetas existentes como copias con sufijo `pre-restore`.
-
-## Reinicio de Windows
-
-No configure el reinicio automático de WhatsApp hasta completar el arranque manual una vez.
-
-Opciones admitidas:
-
-- Programador de tareas: ejecutar `iniciar.bat` al inicio de sesión.
-- Mantener Windows sin suspensión mientras usa alimentación.
-- Revisar la configuración de tapa si el equipo es portátil.
-- Habilitar reinicio automático después de un corte eléctrico en BIOS/UEFI.
-
-El bloqueo evita instancias simultáneas después de reinicios.
-
-## Actualización
-
-```bat
-shadow.cmd status
-npm test
-git status
-```
-
-No uses `git reset --hard`, `git clean -fd`, force pull ni `git checkout`.
-
-No actualices si hay cambios locales. Crea primero un respaldo y revisa la divergencia con Git.
-
-## Recuperación ante errores
-
-- Sesión reemplazada o logout: no se borra automáticamente `baileys_auth_info`.
-- Código 401/403: intervención humana requerida; no se crea una reconexión automática peligrosa.
-- Groq 429: espera y reintento limitado.
-- Groq sin modelo: ejecuta `shadow.cmd models`.
-- Wakafy caído: cambia temporalmente solo la IA a Wakafy u OpenAI-compatible; no modifica descargas.
-- Espacio insuficiente: conserva sesión, ejecuta diagnósticos y limpia respaldos antiguos únicamente después de verificar copias externas.
-
-## Logs y almacenamiento
-
-- `logs/combined.log`
-- `logs/error.log`
-- `logs/baileys-debug.log`, solo cuando `BOT_DEBUG_RECEIVE=1`
-
-Los logs rotan a 5 MB con cinco archivos por destino. Nunca pegues archivos completos en canales públicos si contienen información privada.
-
-## Datos sensibles
-
-Nunca subas:
-
-- `.env`
-- `baileys_auth_info`
-- `config/integration.json`
-- `config/owners.json`
-- `data/ai-memory.json`
-- `purga/data/purga.sqlite`
-- copias o archivos ZIP de respaldo
+- **Manual completo:** consulta [MANUAL_SHADOW_CONTROL_CENTER.md](file:///G:/GitHub/BOT-SHADOW/MANUAL_SHADOW_CONTROL_CENTER.md).
+- **Menú principal Windows (doble clic):** `SHADOW-MENU.bat`
+- **Iniciar 24/7:** `SHADOW-INICIAR.bat` (o `node scripts/shadow-supervisor.js start-bg`)
+- **Abrir panel web:** `SHADOW-PANEL.bat` (`http://127.0.0.1:3737`)
+- **Detener de forma segura:** `SHADOW-DETENER.bat` (o `node scripts/shadow-supervisor.js stop`)
+- **Diagnóstico integral:** `SHADOW-DIAGNOSTICO.bat`
+- **Respaldo completo:** `SHADOW-RESPALDO.bat` (crea `.zip` en `backups\`)
+- **Restauración verificada:**
+  ```bat
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-shadow.ps1 -Archive "backups\SHADOW-FECHA.zip" -TestOnly
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-shadow.ps1 -Archive "backups\SHADOW-FECHA.zip"
+  ```
+- **Instalar inicio automático Windows (manual cuando lo decidas):**
+  ```bat
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-task-scheduler.ps1 -Action install
+  ```

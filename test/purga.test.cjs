@@ -82,10 +82,14 @@ test('incluye más de cuarenta mensajes originales', () => {
 });
 
 test('los comandos exigen al único propietario y operan los dos grupos', async (t) => {
-  process.env.OWNER_NUMBERS = '573208782835';
-  const plugin = require('../plugins/purga');
-  const env = fixture(); t.after(() => { fs.rmSync(env.root, { recursive: true, force: true }); delete process.env.OWNER_NUMBERS; });
-  plugin.setService(env.service);
+  const { createOwnerEvaluator } = require('../config/owner');
+  const { createIntegrationStore } = require('../config/integration');
+  const { createPurgaPlugin } = require('../plugins/purga');
+  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const store = createIntegrationStore(path.join(env.root, 'integration.json'));
+  store.load();
+  const ownerGuard = createOwnerEvaluator({ env: '573208782835', saved: [], central: null, authDir: env.root });
+  const plugin = createPurgaPlugin({ store, isOwnerCheck: ownerGuard.isOwnerMessage, initialService: env.service });
   const replies = [];
   const reply = async text => replies.push(text);
   const ownerMessage = (jid, extra = {}) => ({ key: { id: String(Math.random()), remoteJid: jid, participant: '573208782835@s.whatsapp.net', ...extra }, message: { conversation: '#purga' } });

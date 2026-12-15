@@ -16,16 +16,3 @@ No ejecutar contra grupos reales durante esta auditoría.
 | 10 | #play una canción | Wakafy/yt-dlp | Audio recibido o error comprensible |
 | 11 | #hd con imagen | iLoveIMG | Imagen mejorada recibida |
 | 12 | #purga ayuda | Propietario | Ayuda y autorización central |
-
-## Resultado de esta ejecución
-
-- Las 12 pruebas de WhatsApp anteriores no se ejecutaron. No se inició el bot,
-  no se vinculó ningún dispositivo y no se creó ni modificó una sesión.
-- No había directorio local `baileys_auth_info` al comprobar el entorno.
-- La suite automatizada terminó con 86 aprobadas y 0 fallidas; sus mocks no
-  equivalen a una prueba en WhatsApp real.
-- Groq quedó pendiente por falta de `GROQ_API_KEY` y de un modelo autenticado
-  seleccionado. Wakafy solo se verificó en salud y autenticación, no en
-  descargas reales.
-- Ejecutar estas pruebas únicamente en una cuenta y grupos de prueba después
-  de configurar credenciales y completar el emparejamiento manual.

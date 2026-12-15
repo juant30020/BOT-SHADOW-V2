@@ -203,9 +203,10 @@ module.exports = {
 
       const caption = `*✅ ${MODES[mode].title}*\n› Formato: 1:1\n› Resolución: ${side} × ${side}`;
       const baseName = (source.media.fileName || 'video').replace(/\.[^.]+$/, '');
+      const outputBuffer = await fs.promises.readFile(outputPath);
       const content = asDoc
-        ? { document: fs.readFileSync(outputPath), mimetype: 'video/mp4', fileName: `${baseName}_1x1.mp4`, caption }
-        : { video: fs.readFileSync(outputPath), mimetype: 'video/mp4', caption };
+        ? { document: outputBuffer, mimetype: 'video/mp4', fileName: `${baseName}_1x1.mp4`, caption }
+        : { video: outputBuffer, mimetype: 'video/mp4', caption };
 
       await sock.sendMessage(chat, content, { quoted: message });
 

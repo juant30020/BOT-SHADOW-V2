@@ -18,5 +18,7 @@ test('automatic audit resolves every registered primary command and alias', () =
   assert.equal(inventory.find(item => item.command === '#soundcloud').status, 'PROBADO CON MOCK');
   assert.equal(inventory.find(item => item.command === '#soundcloud').requirements.length, 1);
   assert.equal(inventory.find(item => item.command === '#menu').status, 'PROBADO AUTOMÁTICAMENTE');
-  assert.equal(inventory.find(item => item.command === '#grupos').status, 'SIN PRUEBAS AUTOMATIZADAS');
+  for (const cmd of ['#grupos', '#toimg', '#tomp4', '#s-name', '#recortar']) {
+    assert.equal(inventory.find(item => item.command === cmd).status, 'PROBADO AUTOMÁTICAMENTE', cmd);
+  }
 });

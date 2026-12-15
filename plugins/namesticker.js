@@ -189,7 +189,9 @@ const handler = async (message, sock, reply) => {
     return reply('*Personalizar sticker*\n\nResponde a un sticker con:\n`#s-name "paquete" "autor"`\n\n*Sin autor:*\n`#s-name "paquete"`');
   }
 
-  const match = body.match(/^#s-name\s+[“"]([^“”"]+)[”"](?:\s+[“"]([^“”"]+)[”"])?/i);
+  const token = body.split(/\s+/, 1)[0] || '';
+  const rest = body.slice(token.length).trim();
+  const match = rest.match(/^[“"]([^“”"]+)[”"](?:\s+[“"]([^“”"]+)[”"])?/i);
   if (!match) {
     return reply('*ⓘ Uso del comando*\n\n› Formato: `#s-name "paquete" "autor"`\n› Ejemplo: `#s-name "mis stickers" "mi nombre"`\n› Sin autor: `#s-name "mis stickers"`');
   }

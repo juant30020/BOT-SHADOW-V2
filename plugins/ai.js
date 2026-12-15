@@ -23,30 +23,82 @@ function identity(message) {
   return message?.key?.participant || message?.key?.remoteJid || '';
 }
 
+const memoryCache = new Map();
+const pendingSaves = new Map();
+
 function loadMemory(file = MEMORY_FILE) {
+  const key = path.resolve(file);
   try {
+    const st = fs.statSync(file);
+    const cached = memoryCache.get(key);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.data;
+    }
     const memory = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!memory || typeof memory !== 'object' || Array.isArray(memory)) throw new TypeError('Formato de memoria inválido.');
-    return Object.fromEntries(Object.entries(memory).filter(([, messages]) =>
+    const cleaned = Object.fromEntries(Object.entries(memory).filter(([, messages]) =>
       Array.isArray(messages) && messages.every(item =>
         ['user', 'assistant'].includes(item?.role) && typeof item.content === 'string',
       ),
     ));
+    memoryCache.set(key, { data: cleaned, mtimeMs: st.mtimeMs, size: st.size });
+    return cleaned;
   } catch (error) {
-    if (error.code === 'ENOENT') return {};
+    if (error.code === 'ENOENT') {
+      const cached = memoryCache.get(key);
+      return cached ? cached.data : {};
+    }
     throw new Error(`No se pudo leer la memoria de IA: ${error.message}`, { cause: error });
   }
 }
 
-function saveMemory(memory, file = MEMORY_FILE) {
+function writeMemoryAtomic(memory, file) {
   const temporary = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     fs.writeFileSync(temporary, JSON.stringify(memory), { mode: 0o600 });
     fs.renameSync(temporary, file);
+    const st = fs.statSync(file);
+    memoryCache.set(path.resolve(file), { data: memory, mtimeMs: st.mtimeMs, size: st.size });
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch {}
     throw new Error(`No se pudo guardar la memoria de IA: ${error.message}`, { cause: error });
+  }
+}
+
+function saveMemory(memory, file = MEMORY_FILE, { immediate = true } = {}) {
+  const key = path.resolve(file);
+  if (immediate) {
+    const pending = pendingSaves.get(key);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingSaves.delete(key);
+    }
+    return writeMemoryAtomic(memory, file);
+  }
+  memoryCache.set(key, { data: memory, mtimeMs: -1, size: -1 });
+  const existing = pendingSaves.get(key);
+  if (existing) {
+    existing.memory = memory;
+    return;
+  }
+  const entry = {
+    memory,
+    file,
+    timer: setTimeout(() => {
+      pendingSaves.delete(key);
+      try { writeMemoryAtomic(entry.memory, entry.file); } catch {}
+    }, 250),
+  };
+  entry.timer.unref?.();
+  pendingSaves.set(key, entry);
+}
+
+function flushMemory() {
+  for (const [key, entry] of pendingSaves.entries()) {
+    clearTimeout(entry.timer);
+    pendingSaves.delete(key);
+    try { writeMemoryAtomic(entry.memory, entry.file); } catch {}
   }
 }
 
@@ -99,7 +151,7 @@ async function handler(message, sock, reply, isGroup, body) {
     delete memory[key];
     memory[key] = [...messages.slice(1), { role: 'assistant', content: answer }].slice(-MAX_TURNS * 2);
     while (Object.keys(memory).length > MAX_CONVERSATIONS) delete memory[Object.keys(memory)[0]];
-    saveMemory(memory);
+    saveMemory(memory, MEMORY_FILE, { immediate: false });
     return reply(answer);
   } catch (error) {
     const detail = error instanceof AIProviderError ? error.userMsg : 'Ocurrió un error interno al guardar la respuesta.';
@@ -108,4 +160,4 @@ async function handler(message, sock, reply, isGroup, body) {
   }
 }
 
-module.exports = { id: 'ai', command: '#ai', aliases: ['#ia'], module: 'ai', handler, loadMemory, saveMemory, memoryKey };
+module.exports = { id: 'ai', command: '#ai', aliases: ['#ia'], module: 'ai', handler, loadMemory, saveMemory, flushMemory, memoryKey };

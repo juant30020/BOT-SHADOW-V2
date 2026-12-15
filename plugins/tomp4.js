@@ -236,9 +236,10 @@ module.exports = {
 
       await convertToMp4(img, outputPath, audio ? audioPath : null, minMs);
 
+      const videoBuffer = await fs.promises.readFile(outputPath);
       await sock.sendMessage(
         chat,
-        audio ? { video: fs.readFileSync(outputPath), mimetype: 'video/mp4' } : { video: fs.readFileSync(outputPath), gifPlayback: true },
+        audio ? { video: videoBuffer, mimetype: 'video/mp4' } : { video: videoBuffer, gifPlayback: true },
         { quoted: message }
       );
 

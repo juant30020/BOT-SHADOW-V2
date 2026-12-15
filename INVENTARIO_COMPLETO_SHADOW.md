@@ -9,27 +9,27 @@ Prefijo actual: `#`
 
 | Comando | Módulo | Permiso | Handler | Estado |
 |---|---|---|---|---|
-| #1:1 | #recortar | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #1x1 | #recortar | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #1:1 | #recortar | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
+| #1x1 | #recortar | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #facebook | facebook | downloads | Sí | REQUIERE CONFIGURACIÓN |
 | #instagram | instagram | downloads | Sí | REQUIERE CONFIGURACIÓN |
 | #pinterest | pinterest | downloads | Sí | REQUIERE CONFIGURACIÓN |
-| #recortar | #recortar | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #recortar | #recortar | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #s | #s | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
-| #s-name | #s-name | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #s-name | #s-name | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #s+a | #s | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
-| #s2img | #toimg | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #s2mp4 | #tomp4 | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #s2img | #toimg | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
+| #s2mp4 | #tomp4 | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #soundcloud | soundcloud | downloads | Sí | PROBADO CON MOCK |
 | #spotify | spotify | downloads | Sí | REQUIERE CONFIGURACIÓN |
-| #square | #recortar | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #square | #recortar | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #sticker | #s | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
-| #stickertoimg | #toimg | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #stickertovideo | #tomp4 | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #stickertoimg | #toimg | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
+| #stickertovideo | #tomp4 | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #stiker | #s | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #tiktok | tiktok | downloads | Sí | PROBADO CON MOCK |
-| #toimg | #toimg | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #tomp4 | #tomp4 | chat policy | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #toimg | #toimg | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
+| #tomp4 | #tomp4 | chat policy | Sí | PROBADO AUTOMÁTICAMENTE |
 | #twitter | twitter | downloads | Sí | REQUIERE CONFIGURACIÓN |
 | #ytmp3 | ytmp3 | downloads | Sí | REQUIERE CONFIGURACIÓN |
 | #ytmp4 | ytmp4 | downloads | Sí | REQUIERE CONFIGURACIÓN |
@@ -54,22 +54,22 @@ Prefijo actual: `#`
 |---|---|---|---|---|
 | #adminbot | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #alias | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #duracion | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #duración | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #duracion | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
+| #duración | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #grupo | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #grupos | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #limite | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #listagrupos | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
-| #menu-owner | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #grupos | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
+| #limite | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
+| #listagrupos | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
+| #menu-owner | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #modulo | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #notificacion | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #paquete | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #paquete | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #permisos | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #permitir | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #permitir | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #prefijo | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #privado | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #privado | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 | #proveedor | module-management | owner | Sí | PROBADO AUTOMÁTICAMENTE |
-| #quitar | #grupos | owner | Sí | SIN PRUEBAS AUTOMATIZADAS |
+| #quitar | #grupos | owner | Sí | PROBADO AUTOMÁTICAMENTE |
 
 ## Inteligencia artificial
 
@@ -109,7 +109,7 @@ Prefijo actual: `#`
 ## Resumen
 
 - Entradas de comando/alias registradas: 61
-- Estados: {"SIN PRUEBAS AUTOMATIZADAS":21,"REQUIERE CONFIGURACIÓN":20,"PROBADO AUTOMÁTICAMENTE":16,"PROBADO CON MOCK":4}
+- Estados: {"PROBADO AUTOMÁTICAMENTE":37,"REQUIERE CONFIGURACIÓN":20,"PROBADO CON MOCK":4}
 
 PROBADO AUTOMÁTICAMENTE y PROBADO CON MOCK no significan que se haya validado una sesión real de WhatsApp o un servicio externo.
 

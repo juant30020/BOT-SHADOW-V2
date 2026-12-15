@@ -14,7 +14,10 @@ config/update.json
 config/integration.json
 .env
 .shadow-instance.lock
+.shadow-supervisor.lock
 data/
 purga/data/
+temp/
 .botshadow-update-staging-*/
 .botshadow-node_modules-backup-*/
+backups/
