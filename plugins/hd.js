@@ -30,7 +30,7 @@ async function imageBuffer(content) {
 
 async function handler(message, sock, reply) {
   const target = imageTarget(message);
-  if (!target) return reply('Envía `.hd` con una imagen o responde a una imagen.');
+  if (!target) return reply('Envía `#hd` con una imagen o responde a una imagen.');
   try {
     const source = await imageBuffer(target);
     const mime = ['image/png', 'image/webp'].includes(target.mimetype) ? target.mimetype : 'image/jpeg';
@@ -46,4 +46,4 @@ async function handler(message, sock, reply) {
   }
 }
 
-module.exports = { id: 'hd', command: '#hd', aliases: ['.hd', '.mejorar'], module: 'hd', handler, imageTarget, imageBuffer };
+module.exports = { id: 'hd', command: '#hd', aliases: ['#mejorar'], module: 'hd', handler, imageTarget, imageBuffer };

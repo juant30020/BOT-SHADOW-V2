@@ -8,7 +8,15 @@
     "start": "node index.js",
     "test": "node --test",
     "audit:commands": "node scripts/audit-commands.js",
-    "audit:wakaru": "node scripts/audit-wakaru-reference.js"
+    "audit:wakaru": "node scripts/audit-wakaru-reference.js",
+    "diagnose:groq": "node scripts/diagnose-groq.js",
+    "diagnose:wakafy": "node scripts/diagnose-wakafy.js",
+    "backup:shadow": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/backup-shadow.ps1",
+    "restore:shadow": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restore-shadow.ps1",
+    "shadow": "node scripts/shadow-cli.js",
+    "setup": "node scripts/shadow-cli.js setup",
+    "status": "node scripts/shadow-cli.js status",
+    "inventory": "node scripts/generate-inventory.js"
   },
   "engines": {
     "node": ">=20"

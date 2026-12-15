@@ -6,7 +6,6 @@ const CONFIGURATION_REQUIREMENTS = {
   ai: ['AI provider credentials and network access'],
   groups: ['Per-group opt-in and applicable WhatsApp administrator privileges'],
   purga: ['Authorized Purga owner and linked principal/admin groups'],
-  '/purga': ['Authorized Purga owner and linked principal/admin groups'],
   play: ['Wakafy API credentials; yt-dlp for name-based YouTube search'],
   spotify: ['Wakafy API credentials and yt-dlp for track searches'],
   ytmp3: ['Wakafy API credentials; yt-dlp for name-based YouTube search'],
@@ -24,7 +23,7 @@ const SERVICE_REQUIREMENTS = {
 };
 
 const TEST_EVIDENCE = {
-  '/purga': ['test/purga.test.cjs'],
+  purga: ['test/purga.test.cjs'],
   '#s': ['test/stickers.test.cjs', 'test/receive.test.cjs'],
   '#toimg': [],
   '#tomp4': [],
@@ -65,12 +64,13 @@ function buildCommandInventory(registry, config) {
         ...(SERVICE_REQUIREMENTS[plugin.id] || []),
       ];
       const evidence = TEST_EVIDENCE[plugin.id] || TEST_EVIDENCE[plugin.command] || [];
+      const serviceRequirement = (SERVICE_REQUIREMENTS[plugin.id] || []).length > 0;
       const status = !registered || typeof plugin.handler !== 'function'
-        ? 'BLOQUEADO'
+        ? 'NO FUNCIONAL'
         : configRequirements.length
           ? 'REQUIERE CONFIGURACIÓN'
           : evidence.length
-            ? 'FUNCIONAL'
+            ? serviceRequirement ? 'PROBADO CON MOCK' : 'PROBADO AUTOMÁTICAMENTE'
             : 'SIN PRUEBAS AUTOMATIZADAS';
       inventory.push({
         command: token,

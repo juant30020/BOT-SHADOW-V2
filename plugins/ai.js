@@ -9,8 +9,8 @@ const { askAI, AIProviderError } = require('../services/aiProvider');
 const { notifications } = require('../notifications/service');
 
 const MEMORY_FILE = path.join(__dirname, '..', 'data', 'ai-memory.json');
-const MAX_TURNS = 8;
-const MAX_CONTEXT_CHARS = 24_000;
+const MAX_TURNS = 6;
+const MAX_CONTEXT_CHARS = 16_000;
 const MAX_CONVERSATIONS = 500;
 const SYSTEM_PROMPT = [
   'Eres el asistente de BOT-SHADOW. Responde de forma útil, honesta y concisa.',
@@ -75,7 +75,7 @@ async function handler(message, sock, reply, isGroup, body) {
   if (isGroup && getGroupRole(chatId, config) === 'admin' && !owner && !isBotAdmin(senderId)) {
     return reply('La IA administrativa está reservada al propietario y administradores autorizados del bot.');
   }
-  if (!prompt) return reply('Escribe una consulta después del comando. Ejemplo: `.ai explica cómo usar #s`.');
+  if (!prompt) return reply('Escribe una consulta después del comando. Ejemplo: `#ai explica cómo usar #s`.');
 
   const key = memoryKey(chatId, senderId);
   let memory;
@@ -108,4 +108,4 @@ async function handler(message, sock, reply, isGroup, body) {
   }
 }
 
-module.exports = { id: 'ai', command: '#ai', aliases: ['.ai', '.ia'], module: 'ai', handler, loadMemory, saveMemory, memoryKey };
+module.exports = { id: 'ai', command: '#ai', aliases: ['#ia'], module: 'ai', handler, loadMemory, saveMemory, memoryKey };

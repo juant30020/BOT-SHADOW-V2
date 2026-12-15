@@ -95,6 +95,11 @@ node scripts\check-installation.js
 if errorlevel 1 goto failed
 
 echo.
+echo Iniciando el asistente amigable de configuracion...
+node scripts\shadow-cli.js setup --first-run
+if errorlevel 1 goto failed
+
+echo.
 echo Si el escaneo marca herramientas opcionales, revisa su ruta en .env.
 echo Las API keys de IA y descargas se configuran manualmente en .env.
 echo Para iniciar el bot despues, ejecuta iniciar.bat.

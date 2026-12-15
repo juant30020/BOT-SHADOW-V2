@@ -53,8 +53,19 @@ if errorlevel 1 (
   )
 )
 
+node scripts\shadow-cli.js setup --first-run
+if errorlevel 1 (
+  echo La configuracion inicial se cancelo o necesita revision.
+  pause
+  exit /b 1
+)
+
 :loop
 node index.js
+if errorlevel 42 (
+  echo SHADOW se cerró de forma segura.
+  exit /b 0
+)
 echo El bot se cerró. Reiniciando en 5 s. Cierra la ventana para salir.
 timeout /t 5 /nobreak >nul
 goto loop

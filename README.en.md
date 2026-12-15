@@ -639,9 +639,9 @@ Initial prefixes are `#` and `.`. Settings persist in
 
 | Owner command | Use |
 | --- | --- |
-| `#prefijo list` | Show prefixes |
-| `#prefijo add !` / `#prefijo remove !` | Add or remove a prefix |
-| `#alias play .music` | Add a prefixed alias |
+| `#prefijo` | Show the global prefix |
+| `#prefijo !` | Change the single global prefix to `!` |
+| `#alias play music` | Add an alias without an inherited prefix |
 | `#alias play reset` | Remove custom aliases for a command |
 | `#modulo list` | Show modules and the current group policy |
 | `#modulo downloads on|off` | In private, change global state; in a group, change its policy |
@@ -654,7 +654,7 @@ Initial prefixes are `#` and `.`. Settings persist in
 The bot owner is not the same as a WhatsApp group admin. Bot admins are
 configured with `#adminbot` or `BOT_ADMIN_NUMBERS`. Group admins can only
 enable local group tools; they do not become bot owners.
-`#grupo vincular purga` does not replace the original `/purga vincular`.
+`#grupo vincular purga` links LA PURGA's operating group.
 
 Initial role policies: primary group (stickers, downloads, AI and utilities),
 LA PURGA group (stickers and LA PURGA), administrative group (administrative
@@ -672,14 +672,14 @@ then their individual activation.
 
 | Command | Function and limits |
 | --- | --- |
-| `.play`, `.ytmp3` | Search by name with `yt-dlp` or process a YouTube link; downloads through Wakafy |
-| `.ytmp4` | Process YouTube and download through Wakafy |
-| `.spotify` | Public song/album metadata and audio search on YouTube; does not download Spotify audio or support playlists; albums are capped at 10 tracks |
-| `.soundcloud` | Individual tracks via public SoundCloud endpoints; no sets/playlists |
-| `.tiktok` | Download through an external web service with no configured key; provider availability/privacy are not guaranteed |
-| `.instagram`, `.facebook`, `.pinterest`, `.twitter` | Supported processing through Wakafy routes |
-| `.ai`, `.ia` | Chat with memory per user and chat; `.ai reset` or `.ai borrar memoria` clears that conversation's memory |
-| `.hd`, `.mejorar` | Enhance an attached or quoted image with iLoveIMG; maximum input 15 MB |
+| `#play`, `#ytmp3` | Search by name with `yt-dlp` or process a YouTube link; downloads through Wakafy |
+| `#ytmp4` | Process YouTube and download through Wakafy |
+| `#spotify` | Public song/album metadata and audio search on YouTube; does not download Spotify audio or support playlists; albums are capped at 10 tracks |
+| `#soundcloud` | Individual tracks via public SoundCloud endpoints; no sets/playlists |
+| `#tiktok` | Download through an external web service with no configured key; provider availability/privacy are not guaranteed |
+| `#instagram`, `#facebook`, `#pinterest`, `#twitter` | Supported processing through Wakafy routes |
+| `#ai`, `#ia` | Chat with memory per user and chat; `#ai reset` or `#ai borrar memoria` clears that conversation's memory |
+| `#hd`, `#mejorar` | Enhance an attached or quoted image with iLoveIMG; maximum input 15 MB |
 
 In each group, admins can use `#antilink on|off`, `#welcome on|off`,
 `#goodbye on|off` and
@@ -690,9 +690,41 @@ temporarily keeps text and captions in memory (up to 500 messages, one hour)
 and republishes them when a deletion event is received. It does not restore
 media, survive restarts or archive content on disk.
 
+### Friendly Windows console
+
+On first use, `preparar-windows.bat` or `iniciar.bat` opens a setup assistant
+for the owner, AI provider, Groq key and model, download provider and prefix.
+Secrets are written to `.env`, never to public configuration files or logs.
+
+Available CMD commands:
+
+```bat
+shadow.cmd
+shadow.cmd status
+shadow.cmd setup
+shadow.cmd provider ia listar
+shadow.cmd provider ia groq
+shadow.cmd provider descargas wakafy
+shadow.cmd set GROQ_API_KEY
+shadow.cmd models
+shadow.cmd models
+shadow.cmd diagnose
+shadow.cmd groq
+shadow.cmd wakafy
+shadow.cmd audit
+shadow.cmd test
+shadow.cmd prepare
+shadow.cmd start
+```
+
+Sensitive values are never printed and must be entered at the prompt, never as
+a CMD argument. `start` asks for confirmation before opening WhatsApp. The
+diagnostic and setup commands do not create a session.
+
 ### Providers, credentials and costs
 
-- **Wakafy downloads:** set `WAKAFY_API_KEY`; `WAKAFY_BASE_URL` is optional.
+- **Wakafy downloads:** shared public access is used when
+  `WAKAFY_API_KEY` is not set; `WAKAFY_BASE_URL` is optional.
   YouTube uses `/v1/media/ytmp3` and `/v1/media/ytmp4`; Instagram/Facebook/X/
   Pinterest use `/v1/media/*dl` routes. Wakafy receives the requested link.
   Availability, quotas, terms and pricing depend on Wakafy; confirm them with
@@ -702,7 +734,12 @@ media, survive restarts or archive content on disk.
 - **TikTok:** the implemented downloader requires no configured key, but relies
   on a third-party service. Availability, cost and data handling are not
   guaranteed.
-- **AI:** configure `AI_PROVIDER=openai-compatible`, `OPENAI_BASE_URL`,
+- **Groq AI:** configure `AI_PROVIDER=groq`, `GROQ_API_KEY` and
+  `GROQ_MODEL`. Select a model with `shadow.cmd models`, which queries active
+  IDs for your account; no model is assumed by default. The URL is
+  `https://api.groq.com/openai/v1`. Create a key at
+  https://console.groq.com/keys. Do not reuse Wakafy or OpenAI credentials.
+- **OpenAI-compatible AI:** configure `AI_PROVIDER=openai-compatible`, `OPENAI_BASE_URL`,
   `OPENAI_MODEL` and `OPENAI_API_KEY`; or `AI_PROVIDER=wakafy` with
   `WAKAFY_API_KEY`, `WAKAFY_AI_PATH` and `WAKAFY_AI_MODEL`. Prompts and context
   are sent to the selected provider. Cost/quotas depend on that provider. AI
@@ -733,11 +770,10 @@ PURGA database.
 
 `npm run audit:commands` lists each registered command and alias, verifies
 that it resolves to its expected handler, and checks its help metadata. The
-`FUNCIONAL`, `REQUIERE CONFIGURACIÓN`, `SIN PRUEBAS AUTOMATIZADAS` and
-`BLOQUEADO` distinguish handler evidence, external requirements and missing
-automated tests. A command without tests is not labeled broken; blocked is
-reserved for missing handlers/registration or features excluded for safety.
-Automated suites do not replace a real WhatsApp test.
+`PROBADO AUTOMÁTICAMENTE`, `PROBADO CON MOCK`, `REQUIERE CONFIGURACIÓN`,
+`SIN PRUEBAS AUTOMATIZADAS` and `NO FUNCIONAL` statuses distinguish evidence,
+external requirements and missing automated tests. Automated suites do not
+replace a real WhatsApp or external API test.
 
 `npm run audit:wakaru` reads command declarations from `../Wakaru/src/commands`
 without executing or modifying Wakaru and compares them with BOT-SHADOW's

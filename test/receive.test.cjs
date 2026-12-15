@@ -97,6 +97,15 @@ async function startBot(onCommand = noop) {
     './utils/sendLimiter': require('../utils/sendLimiter'),
     './utils/soundSticker': { installSoundStickerSupport: noop, rememberSoundSticker: noop },
     './utils/tempCleaner': { startTempCleaner: noop },
+    './core/dialogService': { dialogService: { render: (_type, text) => text } },
+    './config/integration': {
+      integrationStore: {
+        get: () => ({ providers: { ai: 'groq', downloads: 'wakafy' } }),
+      },
+    },
+    './utils/instanceLock': {
+      acquire: () => ({ release: noop }),
+    },
   };
   vm.runInNewContext(indexSource, {
     __dirname: root,
@@ -119,7 +128,10 @@ async function startBot(onCommand = noop) {
   function disconnect(statusCode) {
     socket.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { statusCode } } });
     socket.ev.destroy();
-    if (statusCode === 401) assert.match(errors.shift(), /cerró la sesión/);
+    if (statusCode === 401) {
+      assert.match(errors.shift(), /cerró la sesión/);
+      while (errors.length) errors.shift();
+    }
   }
   async function reopenAfter(ms) {
     const previous = socket;
@@ -175,7 +187,7 @@ for (const statusCode of [428, 401]) {
     const sending = previous.sendMessage(firstChat, content);
     await idle();
     assert.deepEqual(bot.sent, []);
-    await bot.reopenAfter(5_000);
+    if (statusCode === 428) await bot.reopenAfter(5_000);
     await sending;
     const expected = statusCode === 428 ? [{ socket: bot.socket, jid: firstChat, content }] : [];
     assert.deepEqual(bot.sent, expected);
@@ -294,12 +306,16 @@ for (const [statusCode, scenario] of [
     assert.deepEqual(bot.handled, [first.key]);
     assert.equal(sockets[0], previous);
 
-    await bot.reconnectAfter(5_000, statusCode);
+    if (statusCode === 408) await bot.reconnectAfter(5_000, statusCode);
+    else bot.disconnect(statusCode);
     resume();
     await idle();
     if (statusCode === 401) {
       assert.deepEqual(bot.handled, [first.key]);
       await bot.deliver('notify', second);
+      assert.equal(sockets[1], undefined);
+      assert.equal(bot.socket, previous);
+      return;
     }
     assert.deepEqual(bot.handled, [first.key, second.key]);
     assert.equal(sockets[1], bot.socket);

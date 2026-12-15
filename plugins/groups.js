@@ -5,6 +5,7 @@ const { canUseModule, isGroupAdmin, botIsGroupAdmin } = require('../core/accessC
 const { commandName } = require('../core/commandRegistry');
 const { notifications } = require('../notifications/service');
 const { getMessageContent, unwrapMessage } = require('../utils/common');
+const { dialogService } = require('../core/dialogService');
 
 const TOOLS = new Set(['hidetag', 'kick', 'add', 'promote', 'demote', 'antidelete']);
 const RECENT_EVENTS = new Map();
@@ -32,6 +33,11 @@ function groupFeature(store, chatId, feature) {
   return store.get().groupFeatures?.[chatId]?.[feature] === true;
 }
 
+function groupMessage(store, chatId, feature) {
+  const value = store.get().groupFeatures?.[chatId]?.[`${feature}Message`];
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
 function createGroupPlugin({
   store = integrationStore,
   groupAdminCheck = isGroupAdmin,
@@ -53,7 +59,28 @@ function createGroupPlugin({
 
     if (command === 'antilink' || command === 'welcome' || command === 'goodbye') {
       if (!admin) return reply('Solo el propietario o un administrador de este grupo puede cambiar esta opción.');
-      if (!['on', 'off'].includes(option)) return reply(`Uso: \`.${command} on|off\`.`);
+      if (option === 'mensaje' || option === 'texto') {
+        const text = body.trim().slice(commandToken.length).trim().replace(/^(?:mensaje|texto)\s+/i, '').trim();
+        const prefix = integrationStore.get().prefixes[0];
+        if (!text) return reply(`Uso: \`${prefix}${command} texto <mensaje personalizable>\`.`);
+        store.update(config => {
+          config.groupFeatures[chatId] = {
+            ...config.groupFeatures[chatId],
+            [`${command}Message`]: text.slice(0, 1500),
+          };
+        });
+        return reply(`Mensaje de ${command} actualizado para este grupo.`);
+      }
+      if (option === 'reset') {
+        store.update(config => {
+          const features = { ...config.groupFeatures[chatId] };
+          delete features[`${command}Message`];
+          config.groupFeatures[chatId] = features;
+        });
+        return reply(`Mensaje de ${command} restablecido.`);
+      }
+      const prefix = integrationStore.get().prefixes[0];
+      if (!['on', 'off'].includes(option)) return reply(`Uso: \`${prefix}${command} on|off|texto <mensaje>\`.`);
       store.update(config => {
         config.groupFeatures[chatId] = { ...config.groupFeatures[chatId], [command]: option === 'on' };
       });
@@ -173,8 +200,25 @@ function createGroupPlugin({
     if (RECENT_EVENTS.has(key) && now() - RECENT_EVENTS.get(key) < 5000) return;
     RECENT_EVENTS.set(key, now());
     for (const [eventKey, at] of RECENT_EVENTS) if (now() - at > 10_000) RECENT_EVENTS.delete(eventKey);
-    const message = action === 'welcome' ? 'Bienvenido/a' : 'Adiós';
-    await sock.sendMessage(chatId, { text: `${message}: ${participants.map(id => `@${id.split('@')[0]}`).join(', ')}`, mentions: participants });
+    const botId = sock?.user?.id || '';
+    const realParticipants = participants.filter(id => id !== botId);
+    if (!realParticipants.length) return;
+    let subject = 'este grupo';
+    try {
+      const metadata = typeof sock?.groupMetadata === 'function' ? await sock.groupMetadata(chatId) : null;
+      subject = metadata?.subject || subject;
+    } catch {}
+    const mentionText = realParticipants.map(id => `@${id.split('@')[0]}`).join(', ');
+    const custom = groupMessage(store, chatId, action);
+    const detail = custom
+      ? custom.replace(/\{participant\}/gi, mentionText).replace(/\{group\}/gi, subject)
+      : action === 'welcome'
+        ? `¡Bienvenido/a a ${subject}! 🌑\n\nParticipante: ${mentionText}\nPásala bien y respeta las reglas del grupo.`
+        : `Adiós de ${subject}\n\nParticipante: ${mentionText}`;
+    await sock.sendMessage(chatId, {
+      text: dialogService.render('notification', detail),
+      mentions: realParticipants,
+    });
   }
 
   return {

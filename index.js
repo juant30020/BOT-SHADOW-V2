@@ -1,6 +1,8 @@
 'use strict';
 
 require('./config/env').loadEnv();
+const { integrationStore } = require('./config/integration');
+process.env.AI_PROVIDER = integrationStore.get().providers.ai;
 
 const fs = require('fs');
 const path = require('path');
@@ -24,7 +26,18 @@ const { installGroupCache, cachedGroupMetadata, getCachedGroupMetadata } = requi
 const { startTempCleaner } = require('./utils/tempCleaner');
 const { installPendingProgress } = require('./utils/pendingProgress');
 const { installFluentFfmpegQueue, runWithPriority } = require('./utils/ffmpegQueue');
+const { dialogService } = require('./core/dialogService');
+const { acquire: acquireInstanceLock } = require('./utils/instanceLock');
 installFluentFfmpegQueue();
+
+let instanceLock;
+try {
+  instanceLock = acquireInstanceLock(__dirname);
+  console.log(`[SHADOW] Instancia única activa. PID ${process.pid}.`);
+} catch (error) {
+  console.error(`[SHADOW] ${error.message}`);
+  process.exit(error.name === 'InstanceLockError' ? 42 : 1);
+}
 
 const { purgaPlugin, groupPlugin } = loadPlugins(commandRegistry);
 
@@ -229,13 +242,16 @@ async function handleMessage(message, session, source = 'live') {
 
   const isGroup = chatId.endsWith('@g.us');
   const senderId = (message.key.participant || chatId).replace(/:\d+@/, '@');
-  const owner = fromMe || isOwnerMessage(message.key, senderId);
+  const owner = isOwnerMessage(message.key, senderId);
   const commandLog = describeCommand(message, body, isGroup, session.sock);
   if (!owner && (plugin.ownerOnly || !isChatAllowed(isGroup, chatId))) return logger.info(commandLog);
 
   const reply = async (txt) => {
     try {
-      return await session.sock.sendMessage(chatId, { text: `*[bot]* ${txt}` }, { quoted: message });
+      const rendered = dialogService.render(plugin.id === 'purga' ? 'notification' : 'result', txt, {
+        personality: plugin.id === 'purga' ? 'purga' : 'shadow',
+      });
+      return await session.sock.sendMessage(chatId, { text: rendered }, { quoted: message });
     } catch (err) {
       logger.error(`Error en reply: ${err.message}`);
     }
@@ -275,7 +291,7 @@ async function handleMessage(message, session, source = 'live') {
     notifications.notify('activity', `Comando ${plugin.id || plugin.command} ejecutado en ${isGroup ? 'grupo' : 'chat privado'}.`, {
       key: `activity:${chatId}:${plugin.id || plugin.command}`,
     });
-    if (plugin.id === 'purga' || plugin.command === '/purga') {
+    if (plugin.id === 'purga' || plugin.command === '#purga') {
       notifications.notify('purga', 'Se ejecutó un comando autorizado de LA PURGA.', {
         key: `purga-command:${chatId}:${message.key.id || plugin.command}`,
       });
@@ -320,6 +336,7 @@ async function handleCommandBatch(messages, session, since, source = 'live') {
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
+  if (activeSession?.sock?.noReconnectForAuth === true) return;
   const delay = Math.min(5000 * (2 ** reconnectAttempts), 5 * 60 * 1000);
   reconnectAttempts++;
   logger.info(`Nuevo intento de conexión en ${Math.round(delay / 1000)} segundos.`);
@@ -351,11 +368,6 @@ async function connectToWhatsApp() {
       ? pino({ level: 'debug' }, pino.destination(path.join(__dirname, 'logs', 'baileys-debug.log')))
       : pino({ level: 'silent' });
     let { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    if (!isLinked(state.creds) && !sessionReset) {
-      sessionReset = true;
-      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-      ({ state, saveCreds } = await useMultiFileAuthState(AUTH_DIR));
-    }
     if (!isLinked(state.creds) && !pairingAsked) {
       pairingAsked = true;
       pairingNumber = await askPairingNumber();
@@ -415,7 +427,6 @@ async function connectToWhatsApp() {
             console.log(`Si WhatsApp dice que el código no es válido, revisa que el número +${pairingNumber} esté bien escrito.`);
             const startCmd = process.platform === 'win32' ? 'abre iniciar.bat' : 'escribe: bash start.sh';
             console.log(`Si está mal, cierra el bot con Ctrl+C y vuelve a iniciarlo para escribirlo otra vez (${startCmd}).`);
-            logger.info(`CÓDIGO DE VINCULACIÓN: ${code}`);
           } catch (e) {
             pairingRequested = false;
             logger.error(`No se pudo pedir el código de vinculación: ${e.message}`);
@@ -442,6 +453,7 @@ async function connectToWhatsApp() {
         logger.warn(`Conexión cerrada. Código: ${code}. Detalle: ${error?.message || 'sin detalle'}.`);
         notifications.notify('connection', `Conexión cerrada (código ${code ?? 'desconocido'}).`, { key: `connection-closed:${code ?? 'unknown'}` });
         if (code === 403) logger.error('Código 403: WhatsApp suspendió este número.');
+        if (code === 401 || code === 403) activeSession.sock.noReconnectForAuth = true;
         if (loggedOut) {
           activeSession = newCommandSession();
           wakeSession(session);
@@ -452,14 +464,13 @@ async function connectToWhatsApp() {
             console.log('Suele pasar si el bot se cerró mientras WhatsApp cargaba o si falló el internet. Vamos a intentarlo otra vez.');
             console.log('Si vuelve a pasar, vincula con QR escaneándolo desde otro celular o la computadora.');
           }
-          try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch {}
-          sessionReset = true;
           wasConnected = false;
           pairingRequested = false;
           pairingAsked = !!process.env.PAIRING_NUMBER;
           if (!pairingAsked) pairingNumber = '';
           reconnectAttempts = 0;
-          scheduleReconnect();
+          logger.error('Intervención humana requerida: no se borró la sesión ni se creó una nueva.');
+          if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
           return;
         }
 
@@ -535,6 +546,20 @@ async function connectToWhatsApp() {
 
 process.on('unhandledRejection', (r) => logger.error(`Unhandled Rejection: ${r?.stack || r}`));
 process.on('uncaughtException', (e) => logger.error(`Uncaught Exception: ${e?.stack || e}`));
+
+let closing = false;
+function gracefulShutdown(signal) {
+  if (closing) return;
+  closing = true;
+  logger.info(`Cierre seguro solicitado: ${signal}.`);
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  try { activeSession.sock?.ev?.removeAllListeners?.(); } catch {}
+  try { activeSession.sock?.end?.(undefined); } catch {}
+  try { instanceLock?.release(); } catch {}
+  setTimeout(() => process.exit(42), 1500);
+}
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
 console.log('Si encuentras un error, avísalo en https://github.com/opgbl/botstickers/issues\n');
 connectToWhatsApp();

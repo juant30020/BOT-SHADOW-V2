@@ -8,7 +8,7 @@ const { notifications } = require('../notifications/service');
 
 const MODULES = ['downloads', 'ai', 'hd', 'groups'];
 const NOTIFICATION_CATEGORIES = ['errors', 'purga', 'connection', 'security', 'activity', 'downloads'];
-const PREFIX_USAGE = '`#prefijo list` | `#prefijo add <prefijo>` | `#prefijo remove <prefijo>`';
+const PREFIX_USAGE = '`#prefijo` | `#prefijo <prefijo>`';
 
 function isActualOwner(message) {
   const sender = message?.key?.participant || message?.key?.remoteJid || '';
@@ -80,8 +80,8 @@ function createModulePlugin({
         registry.configure(next);
         return reply(`Alias personalizados de ${key} eliminados.`);
       }
-      if (/\s/.test(alias) || !/^[^\p{L}\p{N}\s]{1,4}[\p{L}\p{N}][\p{L}\p{N}+_-]*$/u.test(alias)) {
-        return reply('El alias debe iniciar con un prefijo de puntuación y no contener espacios.');
+      if (/\s/.test(alias) || !/^[\p{L}\p{N}][\p{L}\p{N}+_-]*$/u.test(alias)) {
+        return reply('El alias debe ser un nombre sin prefijo y no contener espacios.');
       }
       if (aliases.includes(alias.toLowerCase())) return reply(`El alias ${alias} ya está configurado.`);
       const next = { ...config, aliases: { ...config.aliases, [key]: [...aliases, alias.toLowerCase()] } };
@@ -92,18 +92,14 @@ function createModulePlugin({
     }
 
     if (command === 'prefijo') {
-      if (!action || action === 'list') return reply(`Prefijos: ${config.prefixes.join(' ')}\n${PREFIX_USAGE}`);
-      const value = words[2];
-      if (!['add', 'remove'].includes(action) || !value) return reply(PREFIX_USAGE);
-      const prefixes = new Set(config.prefixes);
-      if (action === 'add') prefixes.add(value);
-      else prefixes.delete(value);
-      if (!prefixes.size) return reply('Debe quedar al menos un prefijo.');
-      const next = { ...config, prefixes: [...prefixes] };
+      if (!action || action === 'list') return reply(`Prefijo global: ${config.prefixes[0]}\n${PREFIX_USAGE}`);
+      const value = action;
+      if (!/^[^\p{L}\p{N}\s]{1,4}$/u.test(value)) return reply(PREFIX_USAGE);
+      const next = { ...config, prefixes: [value] };
       try { registry.assertConfig(next); } catch (error) { return reply(error.message); }
       store.save(next);
       registry.configure(next);
-      return reply(`Prefijos actualizados: ${next.prefixes.join(' ')}`);
+      return reply(`Prefijo global actualizado: ${value}`);
     }
 
     if (command === 'grupo') {
@@ -137,6 +133,34 @@ function createModulePlugin({
       return reply(`Notificación ${category} ${enabled}.`);
     }
 
+    if (command === 'proveedor') {
+      const kind = words[1]?.toLowerCase();
+      const provider = words[2]?.toLowerCase();
+      if (!kind || kind === 'list') {
+        return reply(`Proveedor de IA: ${config.providers.ai}\nProveedor de descargas: ${config.providers.downloads}\nGroq: ${process.env.GROQ_API_KEY ? 'clave configurada' : 'Falta GROQ_API_KEY'}\nUso: \`#proveedor ia groq|wakafy|openai-compatible\` o \`#proveedor descargas wakafy\`.`);
+      }
+      if (kind === 'ia' && provider === 'listar') {
+        return reply(`Proveedor de IA seleccionado: ${config.providers.ai}\nProveedores de IA soportados: groq, wakafy, openai-compatible\nGroq API key: ${process.env.GROQ_API_KEY ? 'configurada' : 'no configurada'}\nModelo Groq: ${process.env.GROQ_MODEL || 'no configurado'}\nDisponibilidad externa: no comprobada desde WhatsApp; usa el diagnóstico en la consola.\nProveedor de descargas: ${config.providers.downloads}`);
+      }
+      if (kind === 'ia' && ['groq', 'wakafy', 'openai-compatible'].includes(provider)) {
+        store.update(next => { next.providers.ai = provider; });
+        process.env.AI_PROVIDER = provider;
+        if (provider === 'groq' && !process.env.GROQ_API_KEY) {
+          return reply('Proveedor de IA cambiado a Groq. Falta GROQ_API_KEY en .env; configura la clave sin modificar las variables de Wakafy. Después configura GROQ_MODEL.');
+        }
+        if (provider === 'groq' && !process.env.GROQ_MODEL) {
+          return reply('Proveedor de IA cambiado a Groq. Falta GROQ_MODEL en .env. En la consola ejecuta `shadow.cmd models` para consultar y seleccionar un modelo activo.');
+        }
+        return reply(`Proveedor de IA cambiado a ${provider}.`);
+      }
+      if (kind === 'descargas' && provider === 'wakafy') {
+        store.update(next => { next.providers.downloads = provider; });
+        process.env.DOWNLOAD_PROVIDER = provider;
+        return reply(`Proveedor de descargas cambiado a ${provider}.`);
+      }
+      return reply('Uso: `#proveedor ia groq|wakafy|openai-compatible|listar` o `#proveedor descargas wakafy`.');
+    }
+
     if (command === 'permisos') {
       const target = isGroup ? chatId : words[1];
       if (!target) return reply('Usa `#permisos` dentro de un grupo o `#permisos <jid>` en privado.');
@@ -164,7 +188,7 @@ function createModulePlugin({
   return {
     id: 'module-management',
     command: '#modulo',
-    aliases: ['#alias', '#prefijo', '#grupo', '#permisos', '#adminbot', '#notificacion'],
+    aliases: ['#alias', '#prefijo', '#grupo', '#permisos', '#adminbot', '#notificacion', '#proveedor'],
     ownerOnly: true,
     module: 'owner-tools',
     handler,

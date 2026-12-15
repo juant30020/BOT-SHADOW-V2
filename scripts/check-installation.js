@@ -17,12 +17,14 @@ function report(list, ok, label, detail = '') {
 }
 
 function commandVersion(command, args) {
-  const result = spawnSync(command, args, {
+  const windowsNpm = process.platform === 'win32' && command === 'npm';
+  const executable = windowsNpm ? (process.env.ComSpec || 'cmd.exe') : command;
+  const executableArgs = windowsNpm ? ['/d', '/s', '/c', 'npm --version'] : args;
+  const result = spawnSync(executable, executableArgs, {
     cwd: root,
     encoding: 'utf8',
     timeout: 15_000,
     windowsHide: true,
-    shell: process.platform === 'win32' && command === 'npm',
   });
   if (result.error || result.status !== 0) return null;
   return `${result.stdout || ''}${result.stderr || ''}`.trim().split(/\r?\n/)[0] || 'disponible';

@@ -6,6 +6,14 @@ function commandName(token) {
   return String(token || '').replace(/^[^\p{L}\p{N}]+/u, '').toLowerCase();
 }
 
+function prefixedName(prefix, token) {
+  return `${prefix}${commandName(token)}`;
+}
+
+function oldPrefixUsed(token) {
+  return /^[.\/]/u.test(String(token || '').trim());
+}
+
 function commandPluginKey(plugin) {
   return plugin.id || commandName(plugin.command);
 }
@@ -69,15 +77,18 @@ class CommandRegistry {
       commands.set(normalized, plugin);
     };
 
+    const prefix = config.prefixes[0];
     for (const plugin of this.plugins) {
-      const names = new Set([plugin.command, ...(plugin.aliases || [])]);
-      for (const token of names) {
-        add(token, plugin);
-        const name = commandName(token);
-        for (const prefix of config.prefixes) add(`${prefix}${name}`, plugin);
-      }
+      const names = new Set([
+        prefixedName(prefix, plugin.command),
+        ...(plugin.aliases || []).map(alias => prefixedName(prefix, alias)),
+      ]);
+      for (const token of names) add(token, plugin);
       const custom = config.aliases?.[commandPluginKey(plugin)] || [];
-      for (const alias of custom) add(alias, plugin);
+      for (const alias of custom) {
+        if (oldPrefixUsed(alias)) throw new TypeError(`El alias "${alias}" no puede usar un prefijo alternativo.`);
+        add(prefixedName(prefix, alias), plugin);
+      }
     }
 
     return commands;

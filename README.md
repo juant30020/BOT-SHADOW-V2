@@ -627,14 +627,14 @@ relativa se interpreta desde la carpeta del proyecto.
 
 ### Prefijos, alias y administración
 
-Prefijos iniciales: `#` y `.`. La configuración persiste en
+Prefijo inicial: `#`. La configuración persiste en
 `config/integration.json`.
 
 | Comando (propietario) | Uso |
 | --- | --- |
-| `#prefijo list` | Consulta los prefijos |
-| `#prefijo add !` / `#prefijo remove !` | Añade o quita un prefijo |
-| `#alias play .musica` | Añade un alias con prefijo |
+| `#prefijo` | Consulta el prefijo global |
+| `#prefijo !` | Cambia el prefijo global único a `!` |
+| `#alias play musica` | Añade un alias sin prefijo heredado |
 | `#alias play reset` | Elimina los alias personalizados del comando |
 | `#modulo list` | Consulta los módulos y la política del grupo |
 | `#modulo downloads on|off` | En privado cambia el estado global; en un grupo cambia su política |
@@ -648,7 +648,7 @@ El propietario del bot no es lo mismo que un administrador de WhatsApp.
 Los administradores autorizados del bot se configuran con `#adminbot` o
 `BOT_ADMIN_NUMBERS`. Los administradores de cada grupo solo pueden activar
 herramientas locales del grupo; no se convierten en propietarios.
-`#grupo vincular purga` no sustituye al comando original `/purga vincular`.
+`#grupo vincular purga` vincula el grupo operativo de LA PURGA.
 
 Políticas iniciales de rol: grupo principal (stickers, descargas, IA y
 utilidades), grupo de LA PURGA (stickers y LA PURGA), grupo administrativo
@@ -667,14 +667,14 @@ puede habilitar `hd` con `#modulo hd on`; las herramientas de grupo requieren
 
 | Comando | Función y límites |
 | --- | --- |
-| `.play`, `.ytmp3` | Busca por nombre con `yt-dlp` o procesa un enlace YouTube; descarga mediante Wakafy |
-| `.ytmp4` | Procesa YouTube y descarga mediante Wakafy |
-| `.spotify` | Metadatos públicos de canciones/álbumes y búsqueda del audio en YouTube; no descarga audio directamente de Spotify ni admite playlists; álbumes limitados a 10 pistas |
-| `.soundcloud` | Pistas individuales mediante endpoints públicos de SoundCloud; no sets/playlists |
-| `.tiktok` | Descarga mediante un servicio web externo sin clave configurada; disponibilidad y privacidad dependen del proveedor |
-| `.instagram`, `.facebook`, `.pinterest`, `.twitter` | Procesamiento compatible mediante rutas Wakafy |
-| `.ai`, `.ia` | Conversación con memoria por usuario y chat; `.ai reset` o `.ai borrar memoria` borra la memoria de esa conversación |
-| `.hd`, `.mejorar` | Mejora una imagen adjunta o citada con iLoveIMG; entrada máxima de 15 MB |
+| `#play`, `#ytmp3` | Busca por nombre con `yt-dlp` o procesa un enlace YouTube; descarga mediante Wakafy |
+| `#ytmp4` | Procesa YouTube y descarga mediante Wakafy |
+| `#spotify` | Metadatos públicos de canciones/álbumes y búsqueda del audio en YouTube; no descarga audio directamente de Spotify ni admite playlists; álbumes limitados a 10 pistas |
+| `#soundcloud` | Pistas individuales mediante endpoints públicos de SoundCloud; no sets/playlists |
+| `#tiktok` | Descarga mediante un servicio web externo sin clave configurada; disponibilidad y privacidad dependen del proveedor |
+| `#instagram`, `#facebook`, `#pinterest`, `#twitter` | Procesamiento compatible mediante rutas Wakafy |
+| `#ai`, `#ia` | Conversación con memoria por usuario y chat; `#ai reset` o `#ai borrar memoria` borra la memoria de esa conversación |
+| `#hd`, `#mejorar` | Mejora una imagen adjunta o citada con iLoveIMG; entrada máxima de 15 MB |
 
 En cada grupo, un administrador puede usar `#antilink on|off`,
 `#welcome on|off`, `#goodbye on|off` y
@@ -686,9 +686,42 @@ y captions (máximo 500 mensajes, una hora) y los vuelve a publicar si recibe el
 evento de eliminación. No restaura medios, no sobrevive reinicios y no archiva
 el contenido en disco.
 
+### Consola amigable de Windows
+
+En la primera ejecución, `preparar-windows.bat` o `iniciar.bat` muestran un
+asistente para propietario, proveedor de IA, clave Groq, modelo, proveedor de
+descargas y prefijo. Los secretos se escriben en `.env`, no en el menú ni en
+los archivos públicos.
+
+También puedes abrir una consola desde CMD ejecutando:
+
+```bat
+shadow.cmd
+shadow.cmd status
+shadow.cmd setup
+shadow.cmd provider ia listar
+shadow.cmd provider ia groq
+shadow.cmd provider descargas wakafy
+shadow.cmd set GROQ_API_KEY
+shadow.cmd models
+shadow.cmd models
+shadow.cmd groq
+shadow.cmd wakafy
+shadow.cmd diagnose
+shadow.cmd audit
+shadow.cmd test
+shadow.cmd prepare
+shadow.cmd start
+```
+
+Las claves sensibles no se imprimen y deben introducirse en el indicador,
+nunca como argumento de CMD. `start` pide confirmación antes de iniciar WhatsApp. Los demás comandos no generan una sesión ni modifican
+datos de LA PURGA.
+
 ### Proveedores, credenciales y costes
 
-- **Descargas Wakafy:** configura `WAKAFY_API_KEY`; opcionalmente
+- **Descargas Wakafy:** usa el acceso público compartido si no defines
+  `WAKAFY_API_KEY`; opcionalmente
   `WAKAFY_BASE_URL`. YouTube usa `/v1/media/ytmp3` y `/v1/media/ytmp4`;
   Instagram/Facebook/X/Pinterest usan las rutas `/v1/media/*dl`. Wakafy recibe
   el enlace consultado. La disponibilidad, cuotas, términos y precios dependen
@@ -699,9 +732,16 @@ el contenido en disco.
 - **TikTok:** el descargador implementado no requiere clave configurada, pero
   depende de un servicio de terceros. No se garantiza disponibilidad, coste ni
   tratamiento de datos.
-- **IA:** configura `AI_PROVIDER=openai-compatible`, `OPENAI_BASE_URL`,
+- **IA Groq:** configura `AI_PROVIDER=groq`, `GROQ_API_KEY` y
+  `GROQ_MODEL`. Elige el modelo con `shadow.cmd models`, que consulta los IDs
+  activos de tu cuenta; no se fija un modelo por defecto. La URL es
+  `https://api.groq.com/openai/v1`. Crea la clave en
+  https://console.groq.com/keys. No reutilices `WAKAFY_API_KEY` ni
+  `OPENAI_API_KEY` para Groq.
+- **IA OpenAI-compatible:** configura `AI_PROVIDER=openai-compatible`, `OPENAI_BASE_URL`,
   `OPENAI_MODEL` y `OPENAI_API_KEY`; o `AI_PROVIDER=wakafy` junto con
-  `WAKAFY_API_KEY`, `WAKAFY_AI_PATH` y `WAKAFY_AI_MODEL`. La consulta y el
+  `WAKAFY_API_KEY` (personal opcional, pública compartida por defecto),
+  `WAKAFY_AI_PATH` y `WAKAFY_AI_MODEL`. La consulta y el
   contexto se envían al proveedor elegido. El coste/cuota depende de ese
   proveedor. No hay herramientas de terminal, código, archivos ni
   administración disponibles para la IA.
@@ -732,11 +772,10 @@ migres manualmente la base de LA PURGA.
 
 `npm run audit:commands` enumera cada comando y alias registrado, verifica que
 resuelva al handler esperado y que tenga metadatos de ayuda. Los estados
-`FUNCIONAL`, `REQUIERE CONFIGURACIÓN`, `SIN PRUEBAS AUTOMATIZADAS` y
-`BLOQUEADO` distinguen la evidencia del handler, los requisitos externos y la
-ausencia de pruebas. Un comando sin pruebas no se etiqueta como roto; los
-bloqueos se reservan para handlers/registro ausentes o funciones excluidas por
-seguridad. Las suites automatizadas no equivalen a una prueba en WhatsApp real.
+`PROBADO AUTOMÁTICAMENTE`, `PROBADO CON MOCK`, `REQUIERE CONFIGURACIÓN`,
+`SIN PRUEBAS AUTOMATIZADAS` y `NO FUNCIONAL` distinguen la evidencia, los
+requisitos externos y la ausencia de pruebas. Una suite automatizada no
+equivale a una prueba en WhatsApp ni a una API real.
 
 `npm run audit:wakaru` lee los comandos declarados en `../Wakaru/src/commands`
 sin ejecutar ni modificar Wakaru y los compara con el registro de BOT-SHADOW.

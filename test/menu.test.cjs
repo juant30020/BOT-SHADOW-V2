@@ -38,13 +38,13 @@ test('menu derives commands and aliases from the active registry and hides owner
   const env = fixture();
   t.after(env.clean);
   const registry = new CommandRegistry(env.store);
-  registry.register(registeredPlugin('#fresh', ['.new']));
+  registry.register(registeredPlugin('#fresh', ['#new']));
   registry.register(registeredPlugin('#secret', [], true));
   const menu = createMenuPlugin({ registry, store: env.store });
 
   const userMenu = await replyFor(menu, '#menu');
   assert.match(userMenu, /#fresh/);
-  assert.match(userMenu, /\.new/);
+  assert.match(userMenu, /#new/);
   assert.doesNotMatch(userMenu, /#secret/);
 
   const ownerMenu = await replyFor(menu, '#menu', true);
