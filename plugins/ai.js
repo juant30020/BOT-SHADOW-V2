@@ -350,7 +350,7 @@ async function handler(message, sock, reply, isGroup, body) {
   const key = memoryKey(chatId, senderId);
   let memory;
   try { memory = loadMemory(); } catch (error) {
-    notifications.notify('errors', `Memoria de IA: ${error.message}`, { key: 'ai-memory-read' });
+    notifications.notify('errors', `Memoria de IA: ${error.message}`, { key: 'ai-memory-read', chatId });
     throw error;
   }
   if (isMemoryQuery(prompt)) {
@@ -395,7 +395,7 @@ async function handler(message, sock, reply, isGroup, body) {
   } catch (error) {
     const detail = error instanceof AIProviderError ? error.userMsg : 'Algo falló al preparar la respuesta. Inténtalo de nuevo.';
     logger.warn(`[ai] Consulta fallida (${error.kind || error.name}): ${error.message}`);
-    notifications.notify('errors', `La IA no pudo responder: ${error.message}`, { key: `ai:${error.name}:${error.status || 'provider'}` });
+    notifications.notify('errors', `La IA no pudo responder: ${error.message}`, { key: `ai:${error.name}:${error.status || 'provider'}`, chatId });
     return reply(dialog.error('La IA no pudo responder', detail));
   }
 }

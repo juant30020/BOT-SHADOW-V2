@@ -167,14 +167,22 @@ function installGroupCache(sock, onParticipantsUpdate) {
   return sock;
 }
 
+/** Nombre ya conocido, sin consultar a WhatsApp. No caduca con los permisos: un nombre viejo es mejor que ninguno. */
+function knownGroupName(jid, sock = activeSocket) {
+  const subject = (getCachedGroupMetadata(jid, sock) || sockets.get(sock)?.groups?.[jid])?.subject;
+  return subject ? String(subject).slice(0, 100) : null;
+}
+
 /** Nombre de un grupo para mostrar a personas; nunca su identificador interno completo. */
 async function groupLabel(jid, sock = activeSocket) {
   if (!jid) return 'sin vincular';
   try {
-    const data = getCachedGroupMetadata(jid, sock) || sockets.get(sock)?.groups?.[jid] || await sock?.groupMetadata?.(jid);
+    const known = knownGroupName(jid, sock);
+    if (known) return known;
+    const data = await sock?.groupMetadata?.(jid);
     if (data?.subject) return String(data.subject).slice(0, 100);
   } catch {}
   return `grupo terminado en ${String(jid).split('@')[0].slice(-4)}`;
 }
 
-module.exports = { groupLabel, installGroupCache, cachedGroupMetadata, cachedGroupList, getCachedGroupMetadata, applyParticipants };
+module.exports = { groupLabel, knownGroupName, installGroupCache, cachedGroupMetadata, cachedGroupList, getCachedGroupMetadata, applyParticipants };

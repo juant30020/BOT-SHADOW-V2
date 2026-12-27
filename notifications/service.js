@@ -35,6 +35,8 @@ function redact(text, max = MAX_TEXT) {
     .slice(0, max);
 }
 
+const MAX_ORIGINS = 5;
+
 function createNotificationCenter({
   file = NOTIFICATIONS_FILE,
   clock = Date.now,
@@ -170,6 +172,20 @@ function createNotificationCenter({
     try { await adminDigestRun; } finally { adminDigestRun = null; }
   }
 
+  /** Nombre del chat donde ocurrió: el que da WhatsApp o, si no responde, el último guardado. */
+  async function originName(chatId) {
+    if (!chatId.endsWith('@g.us')) return 'un chat privado';
+    const label = await groupLabel(chatId, socket);
+    if (!label.startsWith('grupo terminado en ')) return label;
+    return (await dataStore.savedSubject?.(chatId).catch(() => null)) || label;
+  }
+
+  async function originText(item) {
+    if (!item.origins?.length) return '';
+    const names = await Promise.all(item.origins.map(originName));
+    return `\n\n📍 *Desde:* ${[...new Set(names)].join(', ')}`;
+  }
+
   async function drain() {
     if (draining) return draining;
     if (!socket) return;
@@ -206,7 +222,7 @@ function createNotificationCenter({
         }
         try {
           await socket.sendMessage(target, {
-            text: `*${CATEGORY_ICONS[item.category] || '🔔'} SHADOW · ${categoryLabel(item.category)}*${item.count > 1 ? ` (${item.count} veces)` : ''}\n\n${commandRegistry.localize(item.text)}`,
+            text: `*${CATEGORY_ICONS[item.category] || '🔔'} SHADOW · ${categoryLabel(item.category)}*${item.count > 1 ? ` (${item.count} veces)` : ''}\n\n${commandRegistry.localize(item.text)}${await originText(item)}`,
           });
           if (state.queue[0]?.id === item.id) state.queue.shift();
           state.lastSentAt = clock();
@@ -228,7 +244,8 @@ function createNotificationCenter({
   load();
 
   return {
-    notify(category, text, { key } = {}) {
+    /** `chatId`: chat donde ocurrió; el aviso dirá su nombre. */
+    notify(category, text, { key, chatId } = {}) {
       if (!CATEGORIES.includes(category)) throw new TypeError(`Categoría desconocida: ${category}`);
       const config = store.get();
       if (!config.notificationCategories[category]) return null;
@@ -240,6 +257,9 @@ function createNotificationCenter({
       const existing = state.queue.find(item => item.dedupeKey === dedupeKey);
       if (existing) {
         existing.count++;
+        if (chatId && !existing.origins?.includes(chatId) && (existing.origins?.length || 0) < MAX_ORIGINS) {
+          existing.origins = [...(existing.origins || []), String(chatId)];
+        }
         existing.updatedAt = clock();
         persist();
         schedule();
@@ -255,6 +275,7 @@ function createNotificationCenter({
         attempts: 0,
         nextAt: 0,
         count: 1,
+        ...(chatId ? { origins: [String(chatId)] } : {}),
       };
       if (state.queue.length >= MAX_QUEUE) {
         remember(item, 'rejected-queue-full');

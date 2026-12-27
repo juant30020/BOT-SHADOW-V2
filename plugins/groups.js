@@ -398,7 +398,7 @@ function createGroupPlugin({
         const report = await dataStore.createReport(chatId, target.jid, senderId, reason);
         if (report.duplicate) return reply(dialog.info('Ya la denunciaste', 'Tu denuncia anterior sobre esta persona sigue pendiente de revisión. No hace falta repetirla.'));
         const metadata = await sock.groupMetadata(chatId);
-        const groupName = String(metadata.subject || 'grupo').slice(0, 100);
+        const groupName = metadata?.subject ? String(metadata.subject).slice(0, 100) : await groupLabel(chatId, sock);
         let botCanDelete = true;
         if (report.silenced) {
           try { botCanDelete = await botAdminCheck(sock, chatId); } catch { botCanDelete = false; }
@@ -409,6 +409,7 @@ function createGroupPlugin({
           logger.warn(`Denuncia ${report.id} guardada, pero falló el aviso al owner: ${error.message}`);
           notify('security', `Hay una denuncia guardada que no pude enviar al propietario: ${error.message}`, {
             key: `report-owner-delivery:${chatId}:${report.id}`,
+            chatId,
           });
           return reply(dialog.warn('Denuncia guardada, pero sin avisar', store.get().groups.admin
             ? 'No pude escribirle al propietario. Se intentó enviar también al grupo administrativo.'
@@ -654,6 +655,7 @@ function createGroupPlugin({
       } catch (error) {
         notify('security', `No pude borrar el mensaje de una persona silenciada: ${error.message}`, {
           key: `silence-delete:${chatId}`,
+          chatId,
         });
       }
       return true;

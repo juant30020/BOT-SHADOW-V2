@@ -108,7 +108,7 @@ async function handler(message, sock, reply, isGroup, body) {
       errorMessage: error.message,
       latencyMs: Date.now() - startedAt,
     });
-    notifications.notify('downloads', `Falló una descarga con #${command}: ${error.message}`, { key: `download:${command}:${error.status || error.name}` });
+    notifications.notify('downloads', `Falló una descarga con #${command}: ${error.message}`, { key: `download:${command}:${error.status || error.name}`, chatId });
     return reply(dialog.error('No se pudo descargar', downloadErrorText(error)));
   }
 }

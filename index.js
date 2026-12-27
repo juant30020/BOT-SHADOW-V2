@@ -22,7 +22,7 @@ const { notifications } = require('./notifications/service');
 const { findLink } = require('./utils/linkMedia');
 const { installSoundStickerSupport, rememberSoundSticker } = require('./utils/soundSticker');
 const { installSendLimiter, sendQueueDepth } = require('./utils/sendLimiter');
-const { installGroupCache, cachedGroupMetadata, cachedGroupList, getCachedGroupMetadata } = require('./utils/groupCache');
+const { installGroupCache, cachedGroupMetadata, cachedGroupList, knownGroupName } = require('./utils/groupCache');
 const { startTempCleaner } = require('./utils/tempCleaner');
 const { installPendingProgress } = require('./utils/pendingProgress');
 const { installFluentFfmpegQueue, runWithPriority, ffmpegQueueState } = require('./utils/ffmpegQueue');
@@ -215,8 +215,7 @@ const MAX_LOGGED_TEXT = 100;
 function describeCommand(message, body, isGroup, sourceSock) {
   let where = 'privado';
   if (isGroup) {
-    const meta = getCachedGroupMetadata(message.key.remoteJid, sourceSock);
-    where = `"${meta?.subject || 'grupo'}"`;
+    where = `"${knownGroupName(message.key.remoteJid, sourceSock) || 'grupo'}"`;
   }
   const actor = String(message?.pushName || message?.notifyName || 'usuario')
     .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'usuario';
@@ -236,20 +235,19 @@ async function handleMessage(message, session, source = 'live') {
   // LA PURGA observa toda actividad válida antes de decidir si es un comando.
   try { await purgaPlugin?.observeMessage?.(message, session.sock, source); } catch (e) {
     logger.error(`Error registrando LA PURGA: ${e.message}`);
-    notifications.notify('purga', `Un mensaje no quedó contado en LA PURGA: ${e.message}`, { key: `purga-observe:${e?.name || 'Error'}` });
+    notifications.notify('purga', `Un mensaje no quedó contado en LA PURGA: ${e.message}`, { key: `purga-observe:${e?.name || 'Error'}`, chatId });
   }
   try {
     if (await groupPlugin?.observeMessage?.(message, session.sock)) return;
   } catch (e) {
     logger.error(`Error en herramientas de grupo: ${e.message}`);
-    notifications.notify('errors', `Error en herramientas de grupo: ${e.message}`, { key: `group-observe:${e?.name || 'Error'}` });
+    notifications.notify('errors', `Error en herramientas de grupo: ${e.message}`, { key: `group-observe:${e?.name || 'Error'}`, chatId });
   }
 
   const body = getMessageContent(message);
   const isGroup = chatId.endsWith('@g.us');
   const senderId = (message.key.participant || chatId).replace(/:\d+@/, '@');
-  const groupMeta = isGroup ? getCachedGroupMetadata(chatId, session.sock) : null;
-  const groupName = groupMeta?.subject || 'grupo';
+  const groupName = (isGroup && knownGroupName(chatId, session.sock)) || 'grupo';
   const senderName = String(message?.pushName || message?.notifyName || 'usuario')
     .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'usuario';
   const owner = isOwnerMessage(message.key, senderId);
@@ -425,6 +423,7 @@ async function handleMessage(message, session, source = 'live') {
     if (plugin.id === 'purga' || plugin.command === '#purga') {
       notifications.notify('purga', 'El propietario usó un comando de LA PURGA.', {
         key: `purga-command:${chatId}:${message.key.id || plugin.command}`,
+        chatId,
       });
     }
   } catch (e) {
@@ -441,7 +440,7 @@ async function handleMessage(message, session, source = 'live') {
     }
     logger.error(`Error ejecutando ${cmd}: ${e?.stack || e}`);
     await sendReaction(session.sock, message, '❌');
-    notifications.notify('errors', `Falló el comando ${cmd}: ${e?.message || e}`, { key: `command:${plugin.id || plugin.command}:${e?.name || 'Error'}` });
+    notifications.notify('errors', `Falló el comando ${cmd}: ${e?.message || e}`, { key: `command:${plugin.id || plugin.command}:${e?.name || 'Error'}`, chatId });
   }
 }
 

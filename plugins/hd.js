@@ -46,7 +46,7 @@ async function handler(message, sock, reply) {
     logger.warn(`[hd] ${error.message}`);
     // Solo lo que la persona puede corregir se le cuenta tal cual; el resto queda en el registro.
     const known = /15 MB|PNG, JPEG o WebP|leer la imagen/.test(error.message);
-    notifications.notify('errors', `No se pudo mejorar una imagen: ${error.message}`, { key: `hd:${error.name || 'Error'}` });
+    notifications.notify('errors', `No se pudo mejorar una imagen: ${error.message}`, { key: `hd:${error.name || 'Error'}`, chatId: message.key.remoteJid });
     return reply(dialog.error('No se pudo mejorar la imagen', known ? error.message : 'El servicio que las mejora no respondió bien. Inténtalo más tarde.'));
   }
 }

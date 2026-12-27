@@ -321,3 +321,42 @@ test('la actividad acumulada se descarta sin enviarla al grupo admin', async t =
   assert.equal(center.history()[0].status, 'disabled');
   center.setSocket(null);
 });
+
+test('los avisos dicen desde qué grupo ocurrieron, por su nombre', async t => {
+  const env = fixture();
+  t.after(env.clean);
+  const store = createIntegrationStore(env.file);
+  store.load();
+  store.update(config => { config.identity.ownerNumber = '573999999999'; });
+  const center = createNotificationCenter({
+    file: path.join(env.root, 'origins.json'),
+    store,
+    dataStore: { savedSubject: async jid => (jid === 'guardado@g.us' ? 'Nombre guardado' : null) },
+  });
+  center.notify('errors', 'Falló algo', { key: 'x', chatId: 'uno@g.us' });
+  center.notify('errors', 'Falló algo', { key: 'x', chatId: 'guardado@g.us' });
+  center.notify('errors', 'Falló algo', { key: 'x', chatId: 'uno@g.us' });
+  const sent = [];
+  center.setSocket({
+    groupMetadata: async jid => {
+      if (jid !== 'uno@g.us') throw new Error('WhatsApp no responde');
+      return { id: jid, subject: 'Los del barrio' };
+    },
+    sendMessage: async (_jid, content) => { sent.push(content.text); },
+  });
+  await center.flush();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /Desde:\* Los del barrio, Nombre guardado$/);
+  assert.doesNotMatch(sent[0], /@g\.us/);
+});
+
+test('el nombre del grupo se sigue conociendo cuando caduca la copia de sus permisos', async t => {
+  const { installGroupCache, cachedGroupMetadata, getCachedGroupMetadata, knownGroupName } = require('../utils/groupCache');
+  const sock = { ev: { on() {} }, groupMetadata: async id => ({ id, subject: 'Los del barrio', participants: [{ id: '1@s.whatsapp.net' }] }) };
+  installGroupCache(sock);
+  await cachedGroupMetadata('uno@g.us', sock);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 6 * 60 * 1000);
+  assert.equal(getCachedGroupMetadata('uno@g.us', sock), undefined);
+  assert.equal(knownGroupName('uno@g.us', sock), 'Los del barrio');
+});
