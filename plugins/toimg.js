@@ -95,7 +95,7 @@ module.exports = {
     const chat = message.key.remoteJid;
 
     const target = getStickerTarget(message);
-    if (!target) return reply('*Sticker a imagen*\n\nResponde al sticker que deseas convertir con `#toimg`.');
+    if (!target) return reply('*✏️ Convertir un sticker en imagen*\n\nResponde al sticker que quieras convertir con `#toimg`.');
 
     await sendReaction(sock, message, '⏳');
 

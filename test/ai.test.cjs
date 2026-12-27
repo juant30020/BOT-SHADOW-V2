@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { askAI, AIProviderError } = require('../services/aiProvider');
-const { loadMemory, saveMemory, memoryKey } = require('../plugins/ai');
+const { loadMemory, saveMemory, memoryKey, groupMemory, saveGroupNote, extractMemoryNote, isMemoryQuery, formatMemoryReply, parseShadowAction, executeOwnerAction } = require('../plugins/ai');
 
 test('la memoria de IA persiste separada por conversación y usuario', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'botshadow-ai-'));
@@ -153,4 +153,48 @@ test('Wakafy usa la clave pública compartida y admite clave personal', async ()
   });
   assert.equal(personalRequest.url, 'https://official.example.test/v1/ext/salsabytes/gpt-6');
   assert.equal(personalRequest.options.headers.authorization, 'Bearer personal-key');
+});
+
+test('la memoria Markdown conserva notas por grupo y las acciones de IA son seguras', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'botshadow-ai-md-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'memory.md');
+  saveGroupNote('group@g.us', 'Regla: solo stickers', file);
+  assert.match(groupMemory('group@g.us', file), /solo stickers/);
+  assert.equal(groupMemory('other@g.us', file), '');
+  const parsed = parseShadowAction('Hecho [[SHADOW_ACTION]]{"type":"module","name":"ai","enabled":false}[[/SHADOW_ACTION]]');
+  assert.equal(parsed.action.name, 'ai');
+  assert.equal(parsed.text, 'Hecho');
+  const updates = [];
+  const store = { update(mutator, meta) { const config = { modules: { ai: true, downloads: true, hd: true, groups: true }, groupFeatures: {} }; mutator(config); updates.push({ config, meta }); } };
+  assert.equal(executeOwnerAction(parsed.action, { owner: true, store }), true);
+  assert.equal(updates[0].config.modules.ai, false);
+  assert.equal(executeOwnerAction(parsed.action, { owner: false, store }), false);
+});
+
+test('reconoce solicitudes naturales para recordar y las conserva como nota', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'botshadow-ai-memory-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'memory.md');
+  for (const phrase of ['recuerda que usar stickers', 'recuerde: revisar permisos', 'recuérdame guardar el nombre']) {
+    const note = extractMemoryNote(phrase);
+    assert.ok(note);
+    saveGroupNote('group@g.us', note, file);
+  }
+  const memory = groupMemory('group@g.us', file);
+  assert.match(memory, /usar stickers/);
+  assert.match(memory, /revisar permisos/);
+  assert.match(memory, /guardar el nombre/);
+});
+
+test('consulta la memoria guardada y muestra el historial propio sin inventar datos', () => {
+  for (const phrase of ['¿qué recuerdas?', 'que hay en la memoria del grupo', 'muéstrame la memoria', 'dime que tienes en memoria']) {
+    assert.equal(isMemoryQuery(phrase), true, phrase);
+  }
+  assert.equal(isMemoryQuery('explícame cómo funciona la memoria'), false);
+  assert.match(formatMemoryReply('- El grupo prefiere stickers', [
+    { role: 'user', content: 'Usamos stickers' },
+    { role: 'assistant', content: 'Lo recordaré en este chat.' },
+  ]), /Notas guardadas[\s\S]*Conversación reciente[\s\S]*Usamos stickers/);
+  assert.match(formatMemoryReply('', []), /No hay notas ni conversación reciente/);
 });

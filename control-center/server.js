@@ -2,10 +2,11 @@
 
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const { URL } = require('url');
 const { integrationStore } = require('../config/integration');
-const { commandRegistry, commandPluginKey } = require('../core/commandRegistry');
+const { commandRegistry } = require('../core/commandRegistry');
 const { CATEGORIES } = require('../notifications/service');
 const { createProviderService } = require('./providers');
 const { exportConfig, importConfig } = require('./configTransfer');
@@ -21,28 +22,55 @@ const {
   validatePort,
 } = require('./security');
 const { createWebSocketHub } = require('./ws');
+const { createRoutes } = require('./routes');
+const logger = require('../utils/logger');
+const net = require('net');
+const zlib = require('zlib');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const LAN_NEEDS_TLS = 'Abrir el panel a la red local exige un certificado HTTPS (SHADOW_PANEL_TLS_KEY y SHADOW_PANEL_TLS_CERT). Para entrar desde el teléfono usa el acceso remoto.';
+const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'application/javascript; charset=utf-8', svg: 'image/svg+xml', webmanifest: 'application/manifest+json' };
+// Lista cerrada: ninguna otra ruta puede leer archivos del disco.
 const STATIC_FILES = new Map([
-  ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
-  ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8' }],
-  ['/styles.css', { file: 'styles.css', type: 'text/css; charset=utf-8' }],
-  ['/app.js', { file: 'app.js', type: 'application/javascript; charset=utf-8' }],
+  ['/', 'index.html'],
+  ...['index.html', 'styles.css', 'app.js', 'ui.js', 'views-operate.js', 'views-manage.js', 'views-system.js', 'icon.svg', 'app.webmanifest'].map(file => [`/${file}`, file]),
 ]);
+const staticCache = new Map();
 
-function sendStatic(res, entry) {
-  const fullPath = path.join(PUBLIC_DIR, entry.file);
-  const content = fs.readFileSync(fullPath);
-  res.writeHead(200, {
-    'content-type': entry.type,
-    'cache-control': 'no-store',
+function loadStatic(file) {
+  const fullPath = path.join(PUBLIC_DIR, file);
+  const { mtimeMs } = fs.statSync(fullPath);
+  const cached = staticCache.get(file);
+  if (cached?.mtimeMs === mtimeMs) return cached;
+  const body = fs.readFileSync(fullPath);
+  const entry = { mtimeMs, body, gzip: zlib.gzipSync(body), etag: `"${mtimeMs.toString(36)}-${body.length.toString(36)}"` };
+  staticCache.set(file, entry);
+  return entry;
+}
+
+function sendStatic(req, res, file) {
+  const entry = loadStatic(file);
+  const headers = {
+    'content-type': TYPES[file.split('.').pop()],
+    'cache-control': 'no-cache',
+    etag: entry.etag,
+    vary: 'accept-encoding',
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self' ws: wss:",
-    'content-length': content.length,
-  });
-  res.end(content);
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+    'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    ...(res.socket?.encrypted ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
+  };
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  const compressed = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  if (compressed) headers['content-encoding'] = 'gzip';
+  const body = compressed ? entry.gzip : entry.body;
+  res.writeHead(200, { ...headers, 'content-length': body.length });
+  return res.end(body);
 }
 
 function sendJson(res, status, data, extraHeaders = {}, rawTopLevel = null) {
@@ -58,6 +86,7 @@ function sendJson(res, status, data, extraHeaders = {}, rawTopLevel = null) {
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
     'content-length': Buffer.byteLength(body),
+    ...(res.socket?.encrypted ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
     ...extraHeaders,
   });
   res.end(body);
@@ -70,18 +99,45 @@ function createControlCenterServer({
   errorCenter,
   bridge,
   providerService,
+  backups,
+  tunnel,
+  notificationCenter,
   store = integrationStore,
   registry = commandRegistry,
   host,
   port,
+  tlsKey,
+  tlsCert,
+  requireHttps = process.env.SHADOW_PANEL_REQUIRE_HTTPS === '1',
   now = () => Date.now(),
 } = {}) {
   const providers = providerService || createProviderService({ store });
+  const keyPath = tlsKey || process.env.SHADOW_PANEL_TLS_KEY;
+  const certPath = tlsCert || process.env.SHADOW_PANEL_TLS_CERT;
+  let tlsOptions = null;
+  if (keyPath || certPath) {
+    if (!keyPath || !certPath) throw new Error('HTTPS requiere SHADOW_PANEL_TLS_KEY y SHADOW_PANEL_TLS_CERT.');
+    tlsOptions = { key: fs.readFileSync(path.resolve(keyPath)), cert: fs.readFileSync(path.resolve(certPath)) };
+  }
+  if (requireHttps && !tlsOptions) throw new Error('SHADOW_PANEL_REQUIRE_HTTPS=1 exige certificado TLS configurado.');
   const apiLimiter = new SlidingWindowLimiter({ maxAttempts: 180, windowMs: 60_000, now });
   const wsHub = createWebSocketHub({
     authenticate: req => auth.authenticateRequest(req),
     isOriginAllowed,
   });
+
+  let listeningAt = null;
+  const handleRoute = createRoutes({ db, auth, bridge, providers, store, backups, tunnel, wsHub, listening: () => listeningAt });
+
+  /** Quién llama de verdad. Las cabeceras del túnel solo valen si las entrega cloudflared desde este equipo. */
+  function clientOf(req) {
+    const address = auth.clientIp(req);
+    const forwarded = String(req.headers['cf-connecting-ip'] || '');
+    const local = /^(?:::ffff:)?127\.|^::1$/.test(address);
+    const remote = local && Boolean(forwarded || req.headers['x-forwarded-for']);
+    const trusted = remote && tunnel?.status().active && net.isIP(forwarded);
+    return { ip: trusted ? forwarded : address, remote, secure: Boolean(tlsOptions) || (remote && req.headers['x-forwarded-proto'] === 'https') };
+  }
 
   const unsubs = [];
   if (telemetry?.onSnapshot) {
@@ -90,19 +146,31 @@ function createControlCenterServer({
   if (bridge?.events) {
     const onConn = data => wsHub.broadcast({ type: 'connection', data: redactSensitive(data) });
     const onAct = data => wsHub.broadcast({ type: 'activity', data: redactSensitive(data) });
+    const onOperation = data => wsHub.broadcast({ type: 'operation', data: redactSensitive(data) });
     bridge.events.on('connection', onConn);
     bridge.events.on('activity', onAct);
+    bridge.events.on('operation', onOperation);
     unsubs.push(() => {
       bridge.events.off('connection', onConn);
       bridge.events.off('activity', onAct);
+      bridge.events.off('operation', onOperation);
     });
   }
   if (errorCenter?.onError) {
     unsubs.push(errorCenter.onError(err => wsHub.broadcast({ type: 'error', data: redactSensitive(err) })));
   }
 
+  function usageStats() {
+    const usage = db.usageStats(14);
+    return { ...usage, topGroups: usage.topGroups.map(item => ({ ...item, name: groupNames.get(item.jid) || 'Grupo sin nombre' })) };
+  }
+  const groupNames = new Map();
+  async function refreshGroupNames() {
+    for (const group of await bridge.listGroups()) groupNames.set(group.jid, group.name);
+  }
+
   async function handleApi(req, res, url) {
-    const ip = auth.clientIp(req);
+    const { ip, remote, secure } = clientOf(req);
     const rate = apiLimiter.check(ip, true);
     if (!rate.allowed) {
       return sendJson(res, 429, { error: 'Límite de solicitudes de API alcanzado.' }, { 'retry-after': String(rate.retryAfterSec) });
@@ -112,7 +180,7 @@ function createControlCenterServer({
     const method = String(req.method || 'GET').toUpperCase();
 
     if (method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, service: 'shadow-control-center', phase: 2, wsClients: wsHub.clientCount() });
+      return sendJson(res, 200, { ok: true, service: 'shadow-control-center' });
     }
 
     if (!isOriginAllowed(req)) {
@@ -120,16 +188,24 @@ function createControlCenterServer({
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, { maxBytes: 4096 });
+      const blocker = remote && auth.remoteBlocker();
+      if (blocker) return sendJson(res, 403, { error: `${blocker} Hazlo desde el equipo donde está SHADOW.` });
       const result = auth.login({
         username: 'owner',
+        code: String(body.code || ''),
+        remote,
+        secure,
         password: String(body.password || ''),
         ip,
         userAgent: req.headers['user-agent'] || '',
       });
       if (!result.ok) {
         const headers = result.retryAfterSec ? { 'retry-after': String(result.retryAfterSec) } : {};
-        return sendJson(res, result.status, { error: result.error }, headers);
+        return sendJson(res, result.status, { error: result.error, needsCode: Boolean(result.needsCode) }, headers);
+      }
+      if (remote) {
+        try { notificationCenter?.notify?.('security', `Se abrió el panel desde fuera de la red local (IP ${ip}). Si no fuiste tú, cambia la contraseña.`, { key: `panel-login:${ip}` }); } catch {}
       }
       return sendJson(
         res,
@@ -156,6 +232,10 @@ function createControlCenterServer({
       }, {}, { csrfToken: session.csrfToken });
     }
 
+    if (method === 'GET' && pathname === '/api/time') {
+      return sendJson(res, 200, { serverNow: now(), source: 'control-center-server' });
+    }
+
     if (method === 'POST' && pathname === '/api/auth/logout') {
       auth.logout(session, ip);
       wsHub.closeBySession(session.id);
@@ -164,9 +244,8 @@ function createControlCenterServer({
 
     if (method === 'POST' && pathname === '/api/auth/password') {
       const body = await readJsonBody(req);
-      if (!auth.verifyUserPassword(session.username, String(body.currentPassword || ''))) {
-        return sendJson(res, 401, { error: 'La contraseña actual es incorrecta.' });
-      }
+      const confirmed = auth.confirmPassword(session, String(body.currentPassword || ''), ip);
+      if (!confirmed.ok) return sendJson(res, confirmed.status, { error: confirmed.error });
       const updated = auth.setPassword(String(body.newPassword || ''), { username: session.username, mustChange: false, actorIp: ip });
       if (!updated.ok) return sendJson(res, updated.status, { error: updated.error });
       wsHub.disconnectAll();
@@ -174,6 +253,7 @@ function createControlCenterServer({
     }
 
     if (method === 'GET' && pathname === '/api/dashboard') {
+      await refreshGroupNames();
       const status = bridge.getStatus();
       const diagnostics = errorCenter.runDiagnostics({ whatsappConnected: status.whatsapp.connected });
       return sendJson(res, 200, {
@@ -183,6 +263,8 @@ function createControlCenterServer({
         recentDownloads: db.listDownloads({ limit: 10 }).items,
         alerts: db.listAlerts({ status: 'active', limit: 10 }),
         diagnostics,
+        history: telemetry.getHistory(),
+        usage: usageStats(),
       });
     }
 
@@ -200,6 +282,8 @@ function createControlCenterServer({
           whatsappConnected: status.whatsapp.connected,
         }),
         metrics: telemetry.queryMetrics({ kind, name, module: moduleName, provider, groupJid, since }),
+        history: telemetry.getHistory(),
+        usage: usageStats(),
         alerts: db.listAlerts({ limit: 30 }),
       });
     }
@@ -220,7 +304,10 @@ function createControlCenterServer({
     if (method === 'GET' && pathname === '/api/groups') {
       const withPhotos = url.searchParams.get('photos') === '1';
       const groups = await bridge.listGroups({ withPhotos });
-      return sendJson(res, 200, { items: groups });
+      return sendJson(res, 200, {
+        items: groups.filter(group => group.member !== false),
+        former: groups.filter(group => group.member === false).map(({ jid, name, named, role }) => ({ jid, name, named, role })),
+      });
     }
 
     const groupMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
@@ -233,7 +320,7 @@ function createControlCenterServer({
       if (method === 'DELETE') {
         db.deleteGroupOverride(jid);
         if (store.get().groupFeatures?.[jid]) {
-          store.update(cfg => { delete cfg.groupFeatures[jid]; });
+          store.update(cfg => { delete cfg.groupFeatures[jid]; }, { source: 'panel' });
         }
         db.recordAudit({ actor: session.username, action: 'reset_group_override', target: jid, ip });
         return sendJson(res, 200, bridge.getGroupEffectiveConfig(jid));
@@ -262,7 +349,7 @@ function createControlCenterServer({
               ...(cleanPatch.welcomeMessage !== undefined ? { welcomeMessage: cleanPatch.welcomeMessage || '' } : {}),
               ...(cleanPatch.goodbyeMessage !== undefined ? { goodbyeMessage: cleanPatch.goodbyeMessage || '' } : {}),
             };
-          });
+          }, { source: 'panel' });
         }
         db.recordAudit({ actor: session.username, action: 'update_group_override', target: jid, details: cleanPatch, ip });
         return sendJson(res, 200, bridge.getGroupEffectiveConfig(jid));
@@ -282,13 +369,13 @@ function createControlCenterServer({
       const groupJid = url.searchParams.get('group') || '';
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-      return sendJson(res, 200, db.listContacts({ search, groupJid, limit, offset }));
+      return sendJson(res, 200, bridge.listPeople({ search, groupJid, sort: url.searchParams.get('sort') || 'recent', limit, offset }));
     }
 
     const contactPhotoMatch = pathname.match(/^\/api\/contacts\/([^/]+)\/photo$/);
     if (method === 'GET' && contactPhotoMatch) {
       const jid = decodeURIComponent(contactPhotoMatch[1]);
-      const photoUrl = await bridge.getContactPhoto(jid);
+      const photoUrl = await bridge.getPhoto(jid);
       return sendJson(res, 200, { jid, photoUrl });
     }
 
@@ -300,7 +387,7 @@ function createControlCenterServer({
         allowedGroups: cfg.settings.allowedGroups,
         groupsEnabled: cfg.settings.groups !== false,
         privateEnabled: cfg.settings.private !== false,
-        users: db.listUserPermissions(),
+        users: db.listUserPermissions().map(item => ({ ...item, name: bridge.personName(item.userId) })),
         commands: db.listCommandPermissions(),
       });
     }
@@ -310,7 +397,7 @@ function createControlCenterServer({
       const next = store.update(cfg => {
         if (typeof body.groups === 'boolean') cfg.settings.groups = body.groups;
         if (typeof body.private === 'boolean') cfg.settings.private = body.private;
-      });
+      }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'update_global_access', target: 'settings', details: body, ip });
       return sendJson(res, 200, { groupsEnabled: next.settings.groups, privateEnabled: next.settings.private });
     }
@@ -319,7 +406,7 @@ function createControlCenterServer({
       const body = await readJsonBody(req);
       const num = String(body.number || '').replace(/\D/g, '');
       if (num.length < 8 || num.length > 15) return sendJson(res, 400, { error: 'Número inválido (8-15 dígitos).' });
-      const next = store.update(cfg => { cfg.botAdmins = [...new Set([...cfg.botAdmins, num])]; });
+      const next = store.update(cfg => { cfg.botAdmins = [...new Set([...cfg.botAdmins, num])]; }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'add_bot_admin', target: num, ip });
       return sendJson(res, 200, { botAdmins: next.botAdmins });
     }
@@ -327,7 +414,7 @@ function createControlCenterServer({
     const removeAdminMatch = pathname.match(/^\/api\/permissions\/bot-admins\/([^/]+)$/);
     if (method === 'DELETE' && removeAdminMatch) {
       const num = decodeURIComponent(removeAdminMatch[1]).replace(/\D/g, '');
-      const next = store.update(cfg => { cfg.botAdmins = cfg.botAdmins.filter(n => n !== num); });
+      const next = store.update(cfg => { cfg.botAdmins = cfg.botAdmins.filter(n => n !== num); }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'remove_bot_admin', target: num, ip });
       return sendJson(res, 200, { botAdmins: next.botAdmins });
     }
@@ -336,7 +423,7 @@ function createControlCenterServer({
       const body = await readJsonBody(req);
       const jid = String(body.jid || '').trim();
       if (!validateGroupJid(jid)) return sendJson(res, 400, { error: 'JID de grupo inválido.' });
-      const next = store.update(cfg => { cfg.settings.allowedGroups = [...new Set([...cfg.settings.allowedGroups, jid])]; });
+      const next = store.update(cfg => { cfg.settings.allowedGroups = [...new Set([...cfg.settings.allowedGroups, jid])]; }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'allow_group', target: jid, ip });
       return sendJson(res, 200, { allowedGroups: next.settings.allowedGroups });
     }
@@ -344,7 +431,7 @@ function createControlCenterServer({
     const removeAllowedMatch = pathname.match(/^\/api\/permissions\/allowed-groups\/([^/]+)$/);
     if (method === 'DELETE' && removeAllowedMatch) {
       const jid = decodeURIComponent(removeAllowedMatch[1]);
-      const next = store.update(cfg => { cfg.settings.allowedGroups = cfg.settings.allowedGroups.filter(id => id !== jid); });
+      const next = store.update(cfg => { cfg.settings.allowedGroups = cfg.settings.allowedGroups.filter(id => id !== jid); }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'remove_allowed_group', target: jid, ip });
       return sendJson(res, 200, { allowedGroups: next.settings.allowedGroups });
     }
@@ -359,6 +446,7 @@ function createControlCenterServer({
       const permissions = body.permissions && typeof body.permissions === 'object' && !Array.isArray(body.permissions)
         ? body.permissions
         : {};
+      // Los permisos se guardan por teléfono cuando se conoce: así valen aunque WhatsApp use el LID.
       const saved = db.setUserPermission(userId, { role, permissions, blocked });
       db.recordAudit({ actor: session.username, action: 'update_user_permission', target: userId, details: { role, blocked }, ip });
       return sendJson(res, 200, { item: saved });
@@ -398,7 +486,7 @@ function createControlCenterServer({
       }
       const body = await readJsonBody(req);
       if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'enabled debe ser booleano.' });
-      const next = store.update(cfg => { cfg.modules[mod] = body.enabled; });
+      const next = store.update(cfg => { cfg.modules[mod] = body.enabled; }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'toggle_module', target: mod, details: { enabled: body.enabled }, ip });
       return sendJson(res, 200, { modules: next.modules });
     }
@@ -415,13 +503,13 @@ function createControlCenterServer({
       const target = decodeURIComponent(aliasMatch[1]);
       const plugin = registry.findPlugin(target);
       if (!plugin) return sendJson(res, 404, { error: `Comando "${target}" no encontrado.` });
-      const key = commandPluginKey(plugin);
+      const key = registry.aliasKey(plugin, target);
       const config = store.get();
       if (method === 'DELETE') {
         const next = { ...config, aliases: { ...config.aliases } };
         delete next.aliases[key];
         registry.assertConfig(next);
-        store.save(next);
+        store.save(next, { source: 'panel' });
         registry.configure(next);
         db.recordAudit({ actor: session.username, action: 'reset_aliases', target: key, ip });
         return sendJson(res, 200, { key, aliases: [] });
@@ -439,7 +527,7 @@ function createControlCenterServer({
       } catch (err) {
         return sendJson(res, 409, { error: err.message });
       }
-      store.save(next);
+      store.save(next, { source: 'panel' });
       registry.configure(next);
       db.recordAudit({ actor: session.username, action: 'add_alias', target: key, details: { alias }, ip });
       return sendJson(res, 200, { key, aliases: next.aliases[key] });
@@ -451,7 +539,10 @@ function createControlCenterServer({
       if (!CATEGORIES.includes(category)) return sendJson(res, 400, { error: 'Categoría de notificación inválida.' });
       const body = await readJsonBody(req);
       if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'enabled debe ser booleano.' });
-      const next = store.update(cfg => { cfg.notificationCategories[category] = body.enabled; });
+      const next = store.update(cfg => {
+        cfg.notificationCategories[category] = body.enabled;
+        if (category === 'activity') cfg.activityNotificationsConfigured = true;
+      }, { source: 'panel' });
       db.recordAudit({ actor: session.username, action: 'toggle_notification_category', target: category, details: { enabled: body.enabled }, ip });
       return sendJson(res, 200, { notifications: next.notificationCategories });
     }
@@ -462,8 +553,10 @@ function createControlCenterServer({
       const search = url.searchParams.get('search') || '';
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      const list = db.listDownloads({ platform, status, search, limit, offset });
       return sendJson(res, 200, {
-        ...db.listDownloads({ platform, status, search, limit, offset }),
+        total: list.total,
+        items: list.items.map(item => ({ ...item, sender: item.sender_id ? bridge.personName(item.sender_id) : null })),
         tempStats: getTempStats(),
         tempMaxAgeHours: Number(db.getSetting('tempMaxAgeHours')) || 2,
       });
@@ -622,7 +715,7 @@ function createControlCenterServer({
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
       }
-      store.save(next);
+      store.save(next, { source: 'panel' });
       registry.configure(next);
       db.recordAudit({ actor: session.username, action: 'update_global_prefix', target: prefix, ip });
       return sendJson(res, 200, { prefix });
@@ -636,7 +729,7 @@ function createControlCenterServer({
 
     if (method === 'POST' && pathname === '/api/config/import') {
       const body = await readJsonBody(req, { maxBytes: 512 * 1024 });
-      const result = importConfig({ bundle: body, db, store, registry });
+      const result = importConfig({ bundle: body, db, store, registry, lanAllowed: Boolean(tlsOptions) && !auth.remoteBlocker() });
       db.recordAudit({ actor: session.username, action: 'import_config', target: 'bundle', details: result.applied, ip });
       return sendJson(res, 200, result);
     }
@@ -650,9 +743,10 @@ function createControlCenterServer({
           prefix: cfg.prefixes?.[0] || '#',
           providers: cfg.providers,
           settings: cfg.settings,
+          identity: { name: cfg.identity.name, alterEgo: cfg.identity.alterEgo, ownerConfigured: Boolean(cfg.identity.ownerNumber) },
           notificationCategories: cfg.notificationCategories,
         },
-        lanAddresses: panel.lanEnabled ? bridge.localNetworkAddresses(panel.port) : [],
+        lanAddresses: panel.lanEnabled ? bridge.localNetworkAddresses(panel.port, tlsOptions ? 'https' : 'http') : [],
       });
     }
 
@@ -668,6 +762,9 @@ function createControlCenterServer({
         if (body.lanEnabled && session.mustChange) {
           return sendJson(res, 400, { error: 'Cambia primero la contraseña inicial antes de habilitar el acceso LAN.' });
         }
+        if (body.lanEnabled && !tlsOptions) return sendJson(res, 409, { error: LAN_NEEDS_TLS });
+        const weak = body.lanEnabled && auth.remoteBlocker();
+        if (weak) return sendJson(res, 400, { error: weak });
         patch.lanEnabled = body.lanEnabled;
         patch.host = body.lanEnabled ? '0.0.0.0' : '127.0.0.1';
       }
@@ -677,6 +774,12 @@ function createControlCenterServer({
           if (!Number.isInteger(val) || val < 1 || val > 365) return sendJson(res, 400, { error: `${daysKey} debe estar entre 1 y 365 días.` });
           patch[daysKey] = val;
         }
+      }
+      if (body.autoBackup !== undefined) patch.autoBackup = Boolean(body.autoBackup);
+      if (body.backupKeep !== undefined) {
+        const val = Number(body.backupKeep);
+        if (!Number.isInteger(val) || val < 1 || val > 60) return sendJson(res, 400, { error: 'Los respaldos que se conservan deben estar entre 1 y 60.' });
+        patch.backupKeep = val;
       }
       if (body.tempMaxAgeHours !== undefined) {
         const val = Number(body.tempMaxAgeHours);
@@ -688,18 +791,21 @@ function createControlCenterServer({
       return sendJson(res, 200, {
         panel: nextPanel,
         restartRequired: patch.port !== undefined || patch.lanEnabled !== undefined,
-        lanAddresses: nextPanel.lanEnabled ? bridge.localNetworkAddresses(nextPanel.port) : [],
+        lanAddresses: nextPanel.lanEnabled ? bridge.localNetworkAddresses(nextPanel.port, tlsOptions ? 'https' : 'http') : [],
       });
     }
 
+    const ctx = { method, pathname, query: url.searchParams, session, ip, remote, secure };
+    if (await handleRoute(req, ctx, (status, data, raw) => sendJson(res, status, data, {}, raw))) return undefined;
     return sendJson(res, 404, { error: 'Ruta de API no encontrada.' });
   }
 
-  const server = http.createServer(async (req, res) => {
+  const createServer = tlsOptions ? https.createServer : http.createServer;
+  const server = createServer(tlsOptions || {}, async (req, res) => {
     try {
       let url;
       try {
-        url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+        url = new URL(req.url || '/', `${tlsOptions ? 'https' : 'http'}://${req.headers.host || '127.0.0.1'}`);
       } catch {
         return sendJson(res, 400, { error: 'Cabecera Host o URL inválida.' });
       }
@@ -707,7 +813,7 @@ function createControlCenterServer({
         return await handleApi(req, res, url);
       }
       if (req.method === 'GET' && STATIC_FILES.has(url.pathname)) {
-        return sendStatic(res, STATIC_FILES.get(url.pathname));
+        return sendStatic(req, res, STATIC_FILES.get(url.pathname));
       }
       return sendJson(res, 404, { error: 'Recurso no encontrado.' });
     } catch (error) {
@@ -725,26 +831,45 @@ function createControlCenterServer({
     }
   });
 
+  // Límites contra conexiones lentas o abandonadas.
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 60_000;
+
   server.on('upgrade', (req, socket) => {
     wsHub.handleUpgrade(req, socket);
   });
 
   async function start() {
+    // Sin certificado el panel solo atiende a este equipo: por HTTP, cualquiera en la red
+    // podría leer la contraseña. Una configuración anterior que lo permitía se cierra aquí.
+    if (!tlsOptions && db.getSetting('lanEnabled')) {
+      db.setSettings({ lanEnabled: false, host: '127.0.0.1' });
+      db.recordAudit({ action: 'lan_closed', target: 'cc_settings' });
+      logger.warn('[panel] Se cerró el acceso desde la red local porque no iba cifrado. Para entrar desde otro dispositivo usa el acceso remoto en Seguridad.');
+    }
     const settings = db.getAllSettings();
     const listenHost = host !== undefined ? host : (settings.lanEnabled ? '0.0.0.0' : '127.0.0.1');
+    if (!tlsOptions && !['127.0.0.1', '::1', 'localhost'].includes(listenHost)) throw new Error(LAN_NEEDS_TLS);
     const listenPort = port !== undefined ? port : (Number(process.env.SHADOW_PANEL_PORT) || settings.port || 3737);
-    await new Promise((resolve, reject) => {
+    const listen = target => new Promise((resolve, reject) => {
       server.once('error', reject);
-      server.listen(listenPort, listenHost, () => {
-        server.off('error', reject);
-        resolve();
-      });
+      server.listen(target, listenHost, () => { server.off('error', reject); resolve(); });
     });
+    // Otro programa puede ocupar el puerto: el bot no debe quedarse sin panel por eso.
+    const candidates = listenPort ? [listenPort, listenPort + 1, listenPort + 2, listenPort + 3, 0] : [0];
+    for (const [index, target] of candidates.entries()) {
+      try { await listen(target); break; } catch (error) {
+        if (!['EADDRINUSE', 'EACCES'].includes(error.code) || index === candidates.length - 1) throw error;
+        logger.warn(`[panel] El puerto ${target} está ocupado; se prueba otro.`);
+      }
+    }
     const addr = server.address();
-    return {
+    listeningAt = {
       host: addr?.address || listenHost,
       port: addr?.port || listenPort,
+      protocol: tlsOptions ? 'https' : 'http',
     };
+    return listeningAt;
   }
 
   async function stop() {
@@ -756,6 +881,7 @@ function createControlCenterServer({
     await new Promise(resolve => {
       if (!server.listening) return resolve();
       server.close(() => resolve());
+      server.closeAllConnections?.();
     });
   }
 

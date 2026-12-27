@@ -1,51 +1,37 @@
-param(
-    [Parameter(Mandatory=$true)][string]$Archive,
-    [switch]$TestOnly
-)
+﻿# Restaura un ZIP creado por versiones anteriores. Solo toma datos: el codigo que traiga se ignora,
+# porque devolveria SHADOW a una version vieja. Los respaldos nuevos usan `shadow-cli restore`.
+param([Parameter(Mandatory=$true)][string]$Archive)
 
 $ErrorActionPreference = "Stop"
-$Root = Resolve-Path (Join-Path $PSScriptRoot "..")
-$ArchivePath = Resolve-Path $Archive
-$TestRoot = Join-Path ([System.IO.Path]::GetTempPath()) "SHADOW-restore-$PID"
-$TempZip = Join-Path $TestRoot "restore"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$ArchivePath = (Resolve-Path -LiteralPath $Archive).Path
+$Temp = Join-Path ([System.IO.Path]::GetTempPath()) ("shadow-restore-" + [guid]::NewGuid().ToString("N"))
+$Items = @(".env", "baileys_auth_info", "data", "purga\data", "config\integration.json", "config\owners.json", "config\soundStickers.json", "config\settings.json", "config\update.json")
 
-New-Item -ItemType Directory -Force -Path $TempZip | Out-Null
-Expand-Archive -LiteralPath $ArchivePath -DestinationPath $TempZip -Force
+try {
+    Expand-Archive -LiteralPath $ArchivePath -DestinationPath $Temp
+    if (-not (Test-Path -LiteralPath (Join-Path $Temp "manifest.json"))) { throw "El archivo no es un respaldo de SHADOW." }
 
-$Manifest = Join-Path $TempZip "manifest.json"
-if (-not (Test-Path $Manifest)) {
-    throw "El archivo no contiene un manifest válido."
-}
-$Data = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json
-if ($TestOnly) {
-    Write-Host "[OK] Restauración de prueba validada en: $TempZip"
-    Write-Host "Elementos: $($Data.items -join ', ')"
-    exit 0
-}
+    & node (Join-Path $PSScriptRoot "shadow-cli.js") backup
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo guardar la copia previa. No se cambio nada." }
 
-$Lock = Join-Path $Root ".shadow-instance.lock"
-if (Test-Path $Lock) {
-    $Alive = $false
-    try {
-        $LockData = Get-Content -Raw -LiteralPath $Lock | ConvertFrom-Json
-        $Alive = [bool](Get-Process -Id ([int]$LockData.pid) -ErrorAction SilentlyContinue)
-    } catch {}
-    if ($Alive) { throw "SHADOW está ejecutándose. Detén el proceso antes de restaurar." }
-    Remove-Item -LiteralPath $Lock -Force
-}
-
-$Items = @(".env","baileys_auth_info","config","data","purga","notifications")
-foreach ($Item in $Items) {
-    $Source = Join-Path $TempZip $Item
-    if (Test-Path $Source) {
+    $Count = 0
+    foreach ($Item in $Items) {
+        $Source = Join-Path $Temp $Item
+        if (-not (Test-Path -LiteralPath $Source)) { continue }
         $Target = Join-Path $Root $Item
-        if (Test-Path $Target) {
-            $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-            $Existing = "$Target.pre-restore-$Stamp"
-            Move-Item -LiteralPath $Target -Destination $Existing
+        if (Test-Path -LiteralPath $Source -PathType Container) {
+            # La sesion se reemplaza entera: mezclar claves de dos momentos la invalida.
+            if ($Item -eq "baileys_auth_info" -and (Test-Path -LiteralPath $Target)) { Remove-Item -LiteralPath $Target -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $Target | Out-Null
+            Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $Target -Recurse -Force
+        } else {
+            New-Item -ItemType Directory -Force -Path (Split-Path $Target) | Out-Null
+            Copy-Item -LiteralPath $Source -Destination $Target -Force
         }
-        Copy-Item -LiteralPath $Source -Destination $Target -Recurse -Force
+        $Count++
     }
+    Write-Host "[OK] $Count elementos restaurados. Los datos anteriores estan en el respaldo recien creado."
+} finally {
+    if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
-
-Write-Host "[OK] Restauración completada. Revisa el estado antes de iniciar SHADOW."

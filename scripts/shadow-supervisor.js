@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { isAlive } = require('../utils/instanceLock');
+const { isAlive, isNodeProcess } = require('../utils/instanceLock');
 
 const ROOT = path.resolve(__dirname, '..');
 const INSTANCE_LOCK = path.join(ROOT, '.shadow-instance.lock');
@@ -11,6 +11,10 @@ const SUPERVISOR_LOCK = path.join(ROOT, '.shadow-supervisor.lock');
 const STOP_SENTINEL = path.join(ROOT, 'data', '.shadow-stop-requested');
 const LOG_FILE = path.join(ROOT, 'logs', 'supervisor.log');
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
+// Códigos de salida acordados con index.js y utils/crashGuard.js.
+const EXIT_STOP = 42;
+const EXIT_RESTART = 43;
+const EXIT_STORAGE_LOST = 44;
 
 function writeLog(message, logFile = LOG_FILE) {
   const line = `[${new Date().toISOString()}] ${message}\n`;
@@ -37,7 +41,7 @@ function readLock(file) {
 function cleanStaleLock(file, logFile = LOG_FILE) {
   if (!fs.existsSync(file)) return { existed: false, alive: false, cleaned: false };
   const data = readLock(file);
-  if (data && isAlive(data.pid)) {
+  if (data && isNodeProcess(data.pid)) {
     return { existed: true, alive: true, pid: data.pid, cleaned: false };
   }
   try {
@@ -62,7 +66,13 @@ function assertNoActiveInstance(root = ROOT, logFile = LOG_FILE) {
 }
 
 function acquireSupervisorLock(file = SUPERVISOR_LOCK) {
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
+  try {
+    // 'wx' evita que dos supervisores lanzados a la vez crean ambos tener el bloqueo.
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2), { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('Otro supervisor de SHADOW acaba de iniciarse.');
+    throw error;
+  }
   return () => {
     try {
       const current = readLock(file);
@@ -72,6 +82,11 @@ function acquireSupervisorLock(file = SUPERVISOR_LOCK) {
 }
 
 async function resolvePanelPort(root = ROOT) {
+  // Si el panel está en marcha, él mismo anotó el puerto que consiguió abrir.
+  try {
+    const live = JSON.parse(fs.readFileSync(path.join(root, 'data', 'panel.json'), 'utf8'));
+    if (isAlive(live.pid) && Number.isInteger(live.port)) return live.port;
+  } catch {}
   if (process.env.SHADOW_PANEL_PORT) {
     const p = Number(process.env.SHADOW_PANEL_PORT);
     if (Number.isInteger(p) && p >= 1024 && p <= 65535) return p;
@@ -122,8 +137,12 @@ async function runSupervised({
   supervisorLock = path.join(root, '.shadow-supervisor.lock'),
   spawnImpl = spawn,
   stdio = 'inherit',
-  backoffSchedule = [3000, 6000, 12000, 30000],
+  backoffSchedule = [3000, 6000, 12000, 30000, 60000, 120000, 300000],
   healthyMs = 60000,
+  maxFastFailures = 20,
+  restartDelayMs = 1000,
+  storagePollMs = 10000,
+  storageWaitMs = 60 * 60 * 1000,
 } = {}) {
   assertNoActiveInstance(root, logFile);
   try { fs.unlinkSync(stopSentinel); } catch {}
@@ -133,6 +152,7 @@ async function runSupervised({
   let stopRequested = false;
   let currentChild = null;
   let attempt = 0;
+  let fastFailures = 0;
 
   const onSignal = sig => {
     stopRequested = true;
@@ -144,6 +164,7 @@ async function runSupervised({
 
   try {
     while (!stopRequested && !fs.existsSync(stopSentinel)) {
+      if (!fs.existsSync(entry)) { await new Promise(resolve => setTimeout(resolve, 1000)); if (!fs.existsSync(entry)) break; }
       cleanStaleLock(path.join(root, '.shadow-instance.lock'), logFile);
       const startedAt = Date.now();
       writeLog(`Iniciando proceso principal (${path.basename(entry)}).`, logFile);
@@ -168,12 +189,38 @@ async function runSupervised({
         });
       });
 
-      if (stopRequested || fs.existsSync(stopSentinel) || exitCode === 42) {
+      if (stopRequested || fs.existsSync(stopSentinel) || exitCode === EXIT_STOP) {
         writeLog(`Supervisor finalizado de forma controlada (exitCode=${exitCode}).`, logFile);
         break;
       }
 
-      if (Date.now() - startedAt >= healthyMs) attempt = 0;
+      if (exitCode === EXIT_RESTART) {
+        attempt = 0;
+        fastFailures = 0;
+        writeLog('Reinicio solicitado por el bot o el panel.', logFile);
+        await new Promise(resolve => setTimeout(resolve, restartDelayMs));
+        continue;
+      }
+
+      if (exitCode === EXIT_STORAGE_LOST || !fs.existsSync(entry)) {
+        writeLog('El disco de SHADOW no está disponible. Esperando a que vuelva.', logFile);
+        const deadline = Date.now() + storageWaitMs;
+        while (!stopRequested && !fs.existsSync(entry) && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, storagePollMs));
+        }
+        if (!fs.existsSync(entry)) {
+          writeLog('El disco no volvió a tiempo. Supervisor finalizado.', logFile);
+          break;
+        }
+        attempt = 0;
+      }
+
+      const healthy = Date.now() - startedAt >= healthyMs;
+      if (healthy) { attempt = 0; fastFailures = 0; } else fastFailures++;
+      if (fastFailures >= maxFastFailures) {
+        writeLog(`SHADOW falló ${fastFailures} veces seguidas al arrancar. Se detiene para no reiniciar sin fin; revisa logs/error.log.`, logFile);
+        break;
+      }
       const delay = backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)];
       attempt++;
       writeLog(`Reinicio automático programado en ${Math.round(delay / 1000)} s (intento ${attempt}).`, logFile);
@@ -204,7 +251,7 @@ function startBackground(root = ROOT) {
   return child.pid;
 }
 
-async function stopControlled(root = ROOT, timeoutMs = 10000) {
+async function stopControlled(root = ROOT, timeoutMs = 20000) {
   const sentinel = path.join(root, 'data', '.shadow-stop-requested');
   fs.mkdirSync(path.dirname(sentinel), { recursive: true });
   fs.writeFileSync(sentinel, new Date().toISOString(), { mode: 0o600 });
@@ -212,9 +259,13 @@ async function stopControlled(root = ROOT, timeoutMs = 10000) {
   const inst = readLock(path.join(root, '.shadow-instance.lock'));
   const sup = readLock(path.join(root, '.shadow-supervisor.lock'));
 
-  for (const lock of [inst, sup]) {
-    if (lock?.pid && isAlive(lock.pid)) {
-      try { process.kill(lock.pid, 'SIGINT'); } catch {}
+  // En Windows una señal mata el proceso sin dejarle guardar: el bot vigila el archivo de
+  // parada y cierra por sí mismo. Las señales quedan para sistemas que sí las entregan.
+  if (process.platform !== 'win32') {
+    for (const lock of [inst, sup]) {
+      if (lock?.pid && isAlive(lock.pid)) {
+        try { process.kill(lock.pid, 'SIGINT'); } catch {}
+      }
     }
   }
 
@@ -227,7 +278,8 @@ async function stopControlled(root = ROOT, timeoutMs = 10000) {
   }
 
   for (const lock of [inst, sup]) {
-    if (lock?.pid && isAlive(lock.pid)) {
+    // isNodeProcess evita terminar un programa ajeno que haya heredado ese PID.
+    if (lock?.pid && isNodeProcess(lock.pid)) {
       if (process.platform === 'win32') {
         spawnSync('taskkill', ['/PID', String(lock.pid), '/T', '/F'], { windowsHide: true });
       } else {
@@ -335,6 +387,9 @@ module.exports = {
   cleanStaleLock,
   readLock,
   resolvePanelPort,
+  EXIT_STOP,
+  EXIT_RESTART,
+  EXIT_STORAGE_LOST,
   runSupervised,
   safeRepair,
   startBackground,

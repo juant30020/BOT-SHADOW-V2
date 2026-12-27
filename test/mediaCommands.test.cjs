@@ -190,7 +190,7 @@ test('#recortar valida límites, modos y genera video cuadrado 1:1', async t => 
   const sock = { sendMessage: async (_jid, content) => sent.push(content) };
 
   await plugin.handler({ key: { remoteJid: 'chat@s.whatsapp.net' }, message: { conversation: '#recortar' } }, sock, t => replies.push(t));
-  assert.match(replies.at(-1), /EDITAR VIDEO/);
+  assert.match(replies.at(-1), /Hacer cuadrado un video/);
 
   await plugin.handler({
     key: { remoteJid: 'chat@s.whatsapp.net' },

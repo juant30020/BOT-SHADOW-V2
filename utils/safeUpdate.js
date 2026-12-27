@@ -15,9 +15,11 @@ const PROTECTED_PATHS = [
   'config/update.json',
   'core/', 'services/', 'notifications/', 'control-center/', 'plugins/modules.js', 'plugins/ai.js',
   'plugins/downloads.js', 'plugins/hd.js', 'plugins/groups.js',
+  'plugins/adminControl.js', 'plugins/shadow.js', 'plugins/social.js', 'plugins/menu.js', 'plugins/owner.js',
+  'index.js', 'start.sh', 'soul.md', 'memory.md', 'config/paths.js', 'config/env.js', 'config/owner.js', 'config/integration.js',
+  'utils/', 'scripts/shadow-cli.js', 'scripts/restore-shadow.ps1',
   'scripts/shadow-supervisor.js', 'scripts/windows-task-scheduler.ps1', 'scripts/benchmark-optimizations.js',
   'SHADOW-MENU.bat', 'SHADOW-INICIAR.bat', 'SHADOW-PANEL.bat', 'SHADOW-DETENER.bat',
-  'SHADOW-DIAGNOSTICO.bat', 'SHADOW-RESPALDO.bat', 'SHADOW-REPARAR.bat',
   '.env',
 ];
 const PROTECTED_DATABASE = /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3)$/i;

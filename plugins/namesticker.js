@@ -180,20 +180,22 @@ function resolveQuotedSticker(message) {
   return unwrapMessage(q)?.stickerMessage || null;
 }
 
+const NAME_USAGE = '*✏️ Ponerle tu nombre a un sticker*\n\nResponde a un sticker con:\n› `#s-name "Mis stickers" "Juan"` — paquete y autor\n› `#s-name "Mis stickers"` — solo paquete\n\nLas comillas son necesarias.';
+
 const handler = async (message, sock, reply) => {
   const body    = getMessageContent(message).trim();
   const chat    = message.key.remoteJid;
 
   const stickerMsg = resolveQuotedSticker(message);
   if (!stickerMsg) {
-    return reply('*Personalizar sticker*\n\nResponde a un sticker con:\n`#s-name "paquete" "autor"`\n\n*Sin autor:*\n`#s-name "paquete"`');
+    return reply(NAME_USAGE);
   }
 
   const token = body.split(/\s+/, 1)[0] || '';
   const rest = body.slice(token.length).trim();
   const match = rest.match(/^[“"]([^“”"]+)[”"](?:\s+[“"]([^“”"]+)[”"])?/i);
   if (!match) {
-    return reply('*ⓘ Uso del comando*\n\n› Formato: `#s-name "paquete" "autor"`\n› Ejemplo: `#s-name "mis stickers" "mi nombre"`\n› Sin autor: `#s-name "mis stickers"`');
+    return reply(NAME_USAGE);
   }
 
   const newName      = match[1];

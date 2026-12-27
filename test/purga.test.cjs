@@ -21,12 +21,32 @@ function fixture() {
   return { root, service, sock, sent, get now() { return now; }, set now(value) { now = value; } };
 }
 
+function cleanup(env, ...services) {
+  for (const service of new Set([env.service, ...services])) service.stop();
+  fs.rmSync(env.root, { recursive: true, force: true });
+}
+
 function message(id, participant, timestamp, fromMe = false) {
   return { key: { id, remoteJid: 'principal@g.us', participant, fromMe }, messageTimestamp: Math.floor(timestamp / 1000), message: { conversation: 'presente' } };
 }
 
+test('cierra LA PURGA cancelando el guardado pendiente y conservando los cambios', async t => {
+  const env = fixture();
+  t.after(() => cleanup(env));
+  await env.service.init();
+  env.service.store.log(null, 'test-stop', 'guardado pendiente');
+  assert.equal(env.service.store.dirty, true);
+  env.service.stop();
+  assert.equal(env.service.store.dirty, false);
+
+  const reopened = new PurgaStore(path.join(env.root, 'purga.sqlite'));
+  await reopened.open();
+  assert.equal(reopened.one('SELECT detail FROM history WHERE action=?', ['test-stop']).detail, 'guardado pendiente');
+  reopened.close();
+});
+
 test('congela participantes, registra actividad y excluye ingresos nuevos o duplicados', async (t) => {
-  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const env = fixture(); t.after(() => cleanup(env));
   await env.service.init(); env.service.link('principal', 'principal@g.us'); env.service.link('admin', 'admin@g.us');
   const event = await env.service.start('573208782835', env.sock);
   assert.equal(env.service.report(event).total, 3);
@@ -41,7 +61,7 @@ test('congela participantes, registra actividad y excluye ingresos nuevos o dupl
 });
 
 test('envía cada aviso una sola vez y omite avisos atrasados sin acumulación', async (t) => {
-  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const env = fixture(); t.after(() => cleanup(env));
   await env.service.init(); env.service.link('principal', 'principal@g.us'); env.service.link('admin', 'admin@g.us');
   const event = await env.service.start('573208782835', env.sock); const base = env.sent.length;
   env.now = event.ends_at - 18 * 60 * 60 * 1000 + 1000; await env.service.tick(); await env.service.tick();
@@ -54,11 +74,13 @@ test('envía cada aviso una sola vez y omite avisos atrasados sin acumulación',
 });
 
 test('persiste la ronda, los periodos sin cobertura y la finalización', async (t) => {
-  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const env = fixture();
   await env.service.init(); env.service.link('principal', 'principal@g.us'); env.service.link('admin', 'admin@g.us');
   const event = await env.service.start('573208782835', env.sock);
   await env.service.disconnected(); env.now += 10 * 60 * 1000; await env.service.connected(env.sock);
-  const restarted = new PurgaService({ store: new PurgaStore(path.join(env.root, 'purga.sqlite')), now: () => env.now }); await restarted.init(); await restarted.setSocket(env.sock);
+  const restarted = new PurgaService({ store: new PurgaStore(path.join(env.root, 'purga.sqlite')), now: () => env.now });
+  t.after(() => cleanup(env, restarted));
+  await restarted.init(); await restarted.setSocket(env.sock);
   assert.equal(restarted.active().id, event.id); assert.equal(restarted.quality(event).gaps, 1);
   env.now = event.started_at + DAY; await restarted.finish(true);
   assert.equal(restarted.active(), null);
@@ -66,13 +88,13 @@ test('persiste la ronda, los periodos sin cobertura y la finalización', async (
 });
 
 test('genera reportes público y privado sin publicar listas en el público', async (t) => {
-  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const env = fixture(); t.after(() => cleanup(env));
   await env.service.init(); env.service.link('principal', 'principal@g.us'); env.service.link('admin', 'admin@g.us');
   const event = await env.service.start('573208782835', env.sock);
   await env.service.observe(message('a', 'active@s.whatsapp.net', env.now + 1000), env.sock);
-  assert.match(env.service.publicReport(event), /Participantes iniciales: 3/);
+  assert.match(env.service.publicReport(event), /Participantes: 3/);
   assert.doesNotMatch(env.service.publicReport(event), /active@s\.whatsapp\.net/);
-  assert.match(env.service.privateReport(event), /Desconexiones:/);
+  assert.match(env.service.privateReport(event), /estuvo conectado todo el tiempo/);
   assert.match(env.service.list(event, 'inactive'), /silent/);
 });
 
@@ -85,7 +107,7 @@ test('los comandos exigen al único propietario y operan los dos grupos', async 
   const { createOwnerEvaluator } = require('../config/owner');
   const { createIntegrationStore } = require('../config/integration');
   const { createPurgaPlugin } = require('../plugins/purga');
-  const env = fixture(); t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const env = fixture(); t.after(() => cleanup(env));
   const store = createIntegrationStore(path.join(env.root, 'integration.json'));
   store.load();
   const ownerGuard = createOwnerEvaluator({ env: '573208782835', saved: [], central: null, authDir: env.root });

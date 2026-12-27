@@ -1,100 +1,161 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+
 const { integrationStore } = require('../config/integration');
 const { getPolicyModules } = require('../core/accessControl');
-const { commandName, commandPluginKey, commandRegistry } = require('../core/commandRegistry');
-const { isChatAllowed, getSetting, stickerSeconds } = require('../config/settings');
+const { commandName, commandRegistry } = require('../core/commandRegistry');
+const { stickerSeconds } = require('../config/settings');
+const { dialog, moduleLabel } = require('../core/dialogService');
 
 const PAGE_SIZE = 12;
+const VERSION_FILE = path.join(__dirname, '..', 'VERSION.md');
 
-const HELP = {
-  s: ['multimedia', 'Crea stickers desde imágenes, videos o enlaces.', '#s [texto|enlace]'],
-  sticker: ['multimedia', 'Crea stickers desde imágenes, videos o enlaces.', '#sticker'],
-  stiker: ['multimedia', 'Crea stickers desde imágenes, videos o enlaces.', '#stiker'],
-  's+a': ['multimedia', 'Crea stickers de video con sonido.', '#s+a [enlace]'],
-  toimg: ['multimedia', 'Convierte un sticker en imagen.', '#toimg (responde a un sticker)'],
-  stickertoimg: ['multimedia', 'Convierte un sticker en imagen.', '#stickertoimg'],
-  s2img: ['multimedia', 'Convierte un sticker en imagen.', '#s2img'],
-  tomp4: ['multimedia', 'Convierte un sticker animado en video.', '#tomp4'],
-  stickertovideo: ['multimedia', 'Convierte un sticker animado en video.', '#stickertovideo'],
-  s2mp4: ['multimedia', 'Convierte un sticker animado en video.', '#s2mp4'],
-  's-name': ['multimedia', 'Cambia los metadatos de un sticker.', '#s-name "paquete" "autor"'],
-  recortar: ['multimedia', 'Adapta un video a formato cuadrado.', '#recortar [barras|blur]'],
-  '1:1': ['multimedia', 'Adapta un video a formato cuadrado.', '#1:1'],
-  '1x1': ['multimedia', 'Adapta un video a formato cuadrado.', '#1x1'],
-  square: ['multimedia', 'Adapta un video a formato cuadrado.', '#square'],
-  menu: ['ayuda', 'Muestra los comandos registrados, busca o consulta su ayuda.', '#menu [buscar|pagina|comando]'],
-  ayuda: ['ayuda', 'Muestra los comandos registrados, busca o consulta su ayuda.', '#ayuda'],
-  help: ['ayuda', 'Muestra los comandos registrados, busca o consulta su ayuda.', '#help'],
-  comandos: ['ayuda', 'Muestra los comandos registrados, busca o consulta su ayuda.', '#comandos'],
-  purga: ['la purga', 'Administra eventos, reportes y recordatorios de LA PURGA.', '#purga [estado|reporte|aviso|...]'],
-  ai: ['inteligencia artificial', 'Consulta al proveedor de IA configurado con memoria de conversación.', '#ai <consulta>'],
-  ia: ['inteligencia artificial', 'Alias de consulta a IA.', '#ia <consulta>'],
-  hd: ['imagen', 'Mejora una imagen usando el proveedor HD configurado.', '#hd (imagen o respuesta a una imagen)'],
-  mejorar: ['imagen', 'Mejora una imagen usando el proveedor HD configurado.', '#mejorar'],
-  play: ['descargas', 'Busca una canción o video y descarga el resultado.', '#play <búsqueda>'],
-  spotify: ['descargas', 'Procesa enlaces de Spotify compatibles.', '#spotify <enlace>'],
-  ytmp3: ['descargas', 'Descarga audio de YouTube por enlace o búsqueda.', '#ytmp3 <enlace|búsqueda>'],
-  ytmp4: ['descargas', 'Descarga video de YouTube por enlace o búsqueda.', '#ytmp4 <enlace|búsqueda>'],
-  soundcloud: ['descargas', 'Procesa enlaces de SoundCloud compatibles.', '#soundcloud <enlace>'],
-  tiktok: ['descargas', 'Descarga contenido de TikTok compatible.', '#tiktok <enlace>'],
-  instagram: ['descargas', 'Descarga contenido de Instagram compatible.', '#instagram <enlace>'],
-  facebook: ['descargas', 'Descarga contenido de Facebook compatible.', '#facebook <enlace>'],
-  pinterest: ['descargas', 'Descarga contenido de Pinterest compatible.', '#pinterest <enlace>'],
-  twitter: ['descargas', 'Descarga contenido de X/Twitter compatible.', '#twitter <enlace>'],
-  antilink: ['grupo', 'Activa o desactiva la moderación de enlaces en este grupo.', '#antilink on|off'],
-  welcome: ['grupo', 'Activa o desactiva los mensajes de bienvenida.', '#welcome on|off'],
-  goodbye: ['grupo', 'Activa o desactiva los mensajes de despedida.', '#goodbye on|off'],
-  herramienta: ['grupo', 'Configura herramientas independientes del grupo.', '#herramienta <herramienta> on|off'],
-  hidetag: ['grupo', 'Menciona a los participantes del grupo.', '#hidetag <mensaje>'],
-  kick: ['grupo', 'Expulsa al participante mencionado.', '#kick @participante'],
-  add: ['grupo', 'Añade un número internacional al grupo.', '#add <número>'],
-  promote: ['grupo', 'Promueve al participante mencionado.', '#promote @participante'],
-  demote: ['grupo', 'Retira la administración al participante mencionado.', '#demote @participante'],
-  modulo: ['administración', 'Configura módulos globales o la política del grupo.', '#modulo <módulo> on|off'],
-  alias: ['administración', 'Añade o restablece un alias personalizado.', '#alias <comando> <alias|reset>'],
-  prefijo: ['administración', 'Consulta o modifica el prefijo global.', '#prefijo <prefijo>'],
-  grupo: ['administración', 'Vincula o consulta grupos de BOT-SHADOW.', '#grupo vincular|list'],
-  permisos: ['administración', 'Consulta la política activa de un grupo.', '#permisos [jid]'],
-  adminbot: ['administración', 'Administra autorizaciones de administradores del bot.', '#adminbot add|remove <número>'],
-  notificacion: ['administración', 'Consulta o configura categorías de notificación.', '#notificacion <categoría> on|off'],
-  proveedor: ['administración', 'Selecciona proveedores independientes de IA y descargas.', '#proveedor ia groq|wakafy|openai-compatible|listar'],
-  grupos: ['administración', 'Activa o desactiva el servicio en grupos.', '#grupos on|off'],
-  privado: ['administración', 'Activa o desactiva el servicio en chats privados.', '#privado on|off'],
-  limite: ['administración', 'Activa o desactiva el límite general de comandos.', '#limite on|off'],
-  listagrupos: ['administración', 'Lista los grupos y su estado de acceso.', '#listagrupos'],
-  permitir: ['administración', 'Permite el bot en un grupo.', '#permitir [número de grupo]'],
-  quitar: ['administración', 'Quita un grupo de la lista permitida.', '#quitar [número de grupo]'],
-  paquete: ['administración', 'Personaliza los metadatos predeterminados de stickers.', '#paquete "nombre" "autor"|reset'],
-  duracion: ['administración', 'Configura la duración de stickers de video.', '#duracion [segundos|todos on|off]'],
-  'duración': ['administración', 'Alias de configuración de duración de stickers.', '#duración [segundos]'],
-  'menu-owner': ['administración', 'Muestra la ayuda de comandos exclusivos del propietario.', '#menu-owner'],
+function readVersionNote() {
+  try {
+    return fs.readFileSync(VERSION_FILE, 'utf8').trim();
+  } catch {
+    return dialog.error('No pude leer las novedades', 'Falta el archivo VERSION.md en la carpeta del bot.');
+  }
+}
+
+// Temas del menú, en el orden en que se muestran. `words` son las formas de pedirlos: #menu descargas.
+const CATEGORIES = {
+  multimedia: { label: '🎨 Stickers y video', words: ['stickers', 'multimedia', 'video', 'videos'] },
+  descargas: { label: '⬇️ Descargas', words: ['descargas', 'descarga'] },
+  'inteligencia artificial': { label: '🤖 Inteligencia artificial', words: ['ia', 'inteligencia'] },
+  'juego social': { label: '💞 Juego de parejas', words: ['juegos', 'parejas', 'social'] },
+  moderación: { label: '🛡️ Moderación', words: ['moderacion', 'moderación'] },
+  grupo: { label: '👥 Herramientas de grupo', words: ['grupo', 'grupos'] },
+  administración: { label: '🧰 Grupo administrativo', words: ['administracion', 'administración'] },
+  propietario: { label: '👑 Propietario', words: ['propietario', 'owner'] },
+  'la purga': { label: '🌑 La Purga', words: ['lapurga'] },
+  ayuda: { label: 'ℹ️ Ayuda', words: ['ayudas'] },
 };
+const CATEGORY_ORDER = Object.keys(CATEGORIES);
+const categoryText = category => CATEGORIES[category]?.label || category.charAt(0).toLocaleUpperCase('es') + category.slice(1);
+
+// [tema, qué hace, cómo se escribe, ejemplo]
+const HELP = {
+  s: ['multimedia', 'Crea un sticker con una imagen, un video o un enlace. Puedes añadirle una frase.', '#s [frase o enlace]', '#s hola'],
+  's+a': ['multimedia', 'Crea un sticker de video con sonido.', '#s+a [enlace]', '#s+a'],
+  toimg: ['multimedia', 'Convierte un sticker en imagen.', '#toimg (respondiendo a un sticker)'],
+  tomp4: ['multimedia', 'Convierte un sticker animado en video.', '#tomp4 (respondiendo a un sticker)'],
+  's-name': ['multimedia', 'Le pone tu nombre a un sticker.', '#s-name "paquete" "autor"', '#s-name "Mis stickers" "Juan"'],
+  recortar: ['multimedia', 'Hace cuadrado un video: recorta los lados o añade barras o fondo difuminado.', '#recortar [barras|blur]', '#recortar blur'],
+  hd: ['multimedia', 'Duplica la resolución de una imagen.', '#hd (con una imagen o respondiendo a una)'],
+  menu: ['ayuda', 'Muestra los comandos y explica cada uno.', '#menu [tema o comando]', '#menu descargas'],
+  version: ['ayuda', 'Muestra la versión y sus novedades.', '#version'],
+  shadow: ['propietario', 'Muestra el estado del bot, analiza un grupo o reinicia.', '#shadow [estado|scan|reiniciar]', '#shadow estado'],
+  purga: ['la purga', 'Dirige las rondas de La Purga. Escrito solo, inicia una ronda.', '#purga [ayuda|estado|reporte|...]', '#purga ayuda'],
+  ai: ['inteligencia artificial', 'Responde preguntas y recuerda la conversación.', '#ai <pregunta>', '#ai ¿qué puedo cocinar con arroz?'],
+  play: ['descargas', 'Busca una canción y te envía el audio.', '#play <canción>', '#play Bohemian Rhapsody'],
+  ytmp3: ['descargas', 'Envía el audio de un video de YouTube.', '#ytmp3 <enlace o nombre>', '#ytmp3 Bohemian Rhapsody'],
+  ytmp4: ['descargas', 'Envía un video de YouTube.', '#ytmp4 <enlace o nombre>', '#ytmp4 tráiler Dune'],
+  spotify: ['descargas', 'Envía el audio de una canción o un álbum de Spotify.', '#spotify <enlace>'],
+  soundcloud: ['descargas', 'Envía el audio de una canción de SoundCloud.', '#soundcloud <enlace>'],
+  tiktok: ['descargas', 'Envía un video de TikTok.', '#tiktok <enlace>'],
+  instagram: ['descargas', 'Envía las fotos o videos de una publicación de Instagram.', '#instagram <enlace>'],
+  facebook: ['descargas', 'Envía un video de Facebook.', '#facebook <enlace>'],
+  pinterest: ['descargas', 'Envía la imagen o el video de un pin.', '#pinterest <enlace>'],
+  twitter: ['descargas', 'Envía las fotos o videos de una publicación de X (Twitter).', '#twitter <enlace>'],
+  antilink: ['grupo', 'Borra los enlaces que envíen quienes no son administradores.', '#antilink on|off', '#antilink on'],
+  welcome: ['grupo', 'Saluda a quien entra al grupo. Puedes cambiar el mensaje.', '#welcome on|off|texto <mensaje>', '#welcome texto Hola {participant}'],
+  goodbye: ['grupo', 'Se despide de quien sale del grupo. Puedes cambiar el mensaje.', '#goodbye on|off|texto <mensaje>', '#goodbye on'],
+  herramienta: ['grupo', 'Muestra las herramientas del grupo y las activa o desactiva.', '#herramienta <nombre> on|off', '#herramienta kick on'],
+  herramientas: ['grupo', 'Activa o desactiva todas las herramientas del grupo a la vez.', '#herramientas all on|off', '#herramientas all on'],
+  hidetag: ['grupo', 'Envía un mensaje que notifica a todo el grupo.', '#hidetag <mensaje>', '#hidetag Reunión a las 8'],
+  kick: ['grupo', 'Expulsa a una o varias personas.', '#kick @persona'],
+  add: ['grupo', 'Añade a alguien por su número, con el código del país.', '#add <número>', '#add 573001234567'],
+  promote: ['grupo', 'Nombra administrador a alguien.', '#promote @persona'],
+  demote: ['grupo', 'Quita la administración a alguien.', '#demote @persona'],
+  silence: ['moderación', 'Borra todo lo que escriba una persona durante un tiempo.', '#silence @persona <tiempo> <motivo>', '#silence @persona 30m spam'],
+  dessilence: ['moderación', 'Quita el silencio a una persona.', '#dessilence @persona'],
+  ban: ['moderación', 'Impide a una persona usar ciertos comandos, o todos. Podrá seguir escribiendo.', '#ban @persona <comandos|all>', '#ban @persona play, ytmp3'],
+  deban: ['moderación', 'Le devuelve los comandos a una persona.', '#deban @persona <comandos|all>', '#deban @persona all'],
+  denuncia: ['moderación', 'Avisa de una persona a quien administra el bot. Con tres denuncias se la silencia.', '#denuncia @persona <motivo>', '#denuncia @persona insulta en el grupo'],
+  advertencia: ['moderación', 'Publica una advertencia a una persona y la guarda en su historial.', '#advertencia @persona <motivo> [| <mensaje>]', '#advertencia @persona spam'],
+  admin: ['administración', 'Revisa denuncias y modera el grupo principal desde el grupo administrativo.', '#admin [estado|denuncias|resolver|silencio|dessilence|ban|deban]', '#admin denuncias'],
+  'comandos-admin': ['administración', 'Muestra todos los controles del grupo administrativo.', '#comandos-admin'],
+  ticket: ['administración', 'Da el código de una denuncia para copiarlo.', '#ticket (respondiendo al aviso)'],
+  modulo: ['propietario', 'Muestra las funciones del bot y las activa o desactiva.', '#modulo <nombre|all> on|off', '#modulo ai on'],
+  alias: ['propietario', 'Añade otro nombre a un comando.', '#alias <comando> <nombre|reset>', '#alias play musica'],
+  prefijo: ['propietario', 'Cambia el símbolo que va delante de los comandos.', '#prefijo <símbolo>', '#prefijo !'],
+  grupo: ['propietario', 'Elige qué grupo es el principal, el administrativo y el de La Purga.', '#grupo vincular principal|admin|purga', '#grupo vincular admin'],
+  permisos: ['propietario', 'Muestra qué funciones tiene permitidas este grupo.', '#permisos'],
+  adminbot: ['propietario', 'Autoriza a alguien a ayudar a administrar el bot, o le quita la autorización.', '#adminbot add|remove <número>', '#adminbot add 573001234567'],
+  notificacion: ['propietario', 'Elige qué avisos envía el bot.', '#notificacion <nombre> on|off', '#notificacion errors on'],
+  proveedor: ['propietario', 'Elige el servicio que usa la IA.', '#proveedor ia <nombre|listar>', '#proveedor ia listar'],
+  grupos: ['propietario', 'Permite o impide usar el bot en los grupos.', '#grupos on|off', '#grupos on'],
+  privado: ['propietario', 'Permite o impide usar el bot por privado.', '#privado on|off', '#privado off'],
+  limite: ['propietario', 'Activa o desactiva la espera entre comandos.', '#limite on|off', '#limite on'],
+  listagrupos: ['propietario', 'Muestra los grupos del bot con su número.', '#listagrupos'],
+  permitir: ['propietario', 'Permite el bot en un grupo de la lista.', '#permitir [número de la lista]', '#permitir 2'],
+  quitar: ['propietario', 'Quita un grupo de los permitidos.', '#quitar [número de la lista]', '#quitar 2'],
+  paquete: ['propietario', 'Cambia el nombre y el autor de los stickers nuevos.', '#paquete "nombre" "autor"', '#paquete "Mis stickers" "Juan"'],
+  duracion: ['propietario', 'Cambia cuánto pueden durar los stickers de video.', '#duracion [segundos|todos on|todos off]', '#duracion 15'],
+  'menu-owner': ['propietario', 'Muestra solo los comandos del propietario.', '#menu-owner'],
+  revincular: ['propietario', 'Vuelve a vincular WhatsApp con un código QR nuevo.', '#revincular'],
+  ship: ['juego social', 'Mide la compatibilidad entre dos personas.', '#ship @persona1 @persona2'],
+  formarpareja: ['juego social', 'Le pide a alguien ser tu pareja en el juego.', '#formarpareja @persona'],
+  kiss: ['juego social', 'Le da un beso a tu pareja del juego.', '#kiss @persona'],
+  divorcio: ['juego social', 'Termina tu pareja del juego.', '#divorcio @persona'],
+  forzarpareja: ['propietario', 'Une a dos personas en el juego sin preguntarles.', '#forzarpareja @persona1 @persona2'],
+  forzardivorcio: ['propietario', 'Separa a una pareja del juego.', '#forzardivorcio @persona1 @persona2'],
+};
+// Otros nombres del mismo comando: misma explicación, con su propio nombre en el uso.
+const OTHER_NAMES = {
+  s: ['sticker', 'stiker'], toimg: ['stickertoimg', 's2img'], tomp4: ['stickertovideo', 's2mp4'], recortar: ['1:1', '1x1', 'square'],
+  hd: ['mejorar'], menu: ['ayuda', 'help', 'comandos'], version: ['verision'], ai: ['ia'], deban: ['unban'], duracion: ['duración'],
+};
+for (const [main, names] of Object.entries(OTHER_NAMES)) {
+  for (const name of names) {
+    const [category, description, usage, example] = HELP[main];
+    const rename = text => text?.replace(`#${main}`, () => `#${name}`);
+    HELP[name] = [category, description, rename(usage), rename(example)];
+  }
+}
 
 function canonicalMetadata(token, plugin) {
   return HELP[commandName(token)] || HELP[commandName(plugin.command)] || [
     plugin.module || 'utilidades',
-    `Comando registrado en ${plugin.id || plugin.command}.`,
-    `${token} [argumentos]`,
+    'Este comando todavía no tiene explicación.',
+    token,
   ];
+}
+
+const categoryRank = category => (CATEGORY_ORDER.includes(category) ? CATEGORY_ORDER.indexOf(category) : CATEGORY_ORDER.length);
+
+/** Cada comando una vez: sus otros nombres se ven en su ayuda. #s+a cuenta aparte de #s porque hace otra cosa. */
+function mainItems(items, registry) {
+  return items.filter(item => {
+    const name = commandName(item.token);
+    const main = registry.canonical(item.plugin, item.token);
+    return name === main || (HELP[name] && HELP[main] && HELP[name][1] !== HELP[main][1]);
+  });
 }
 
 function commandItems(registry, { owner, chatId, isGroup, config }) {
   const allowed = new Set(getPolicyModules(chatId, isGroup, config));
   const items = [];
   for (const plugin of registry.plugins) {
+    if (plugin.id === 'shadow') continue;
     if (plugin.ownerOnly && !owner) continue;
     if (!owner && plugin.module && (config.modules[plugin.module] === false || !allowed.has(plugin.module))) continue;
     const tokens = new Set([
       plugin.command,
       ...(plugin.aliases || []),
-      ...(config.aliases[commandPluginKey(plugin)] || []),
+      ...registry.customAliases(plugin, config),
     ]);
     for (const token of tokens) {
-      if (registry.resolve(token) !== plugin) continue;
-      const [category, description, usage] = canonicalMetadata(token, plugin);
+      if (registry.resolve(token) !== plugin && registry.resolve(`${config.prefixes[0]}${commandName(token)}`) !== plugin) continue;
+      const [category, description, usage, example] = canonicalMetadata(HELP[commandName(token)] ? token : registry.canonical(plugin, token), plugin);
+      // Algunos comandos del propietario viven en un archivo que también usan los demás.
+      if (category === 'propietario' && !owner) continue;
       items.push({
         token,
+        example,
         category,
         description,
         usage,
@@ -102,120 +163,171 @@ function commandItems(registry, { owner, chatId, isGroup, config }) {
       });
     }
   }
-  return items.sort((a, b) => a.category.localeCompare(b.category, 'es') || a.token.localeCompare(b.token, 'es'));
+  return items.sort((a, b) => categoryRank(a.category) - categoryRank(b.category) || a.category.localeCompare(b.category, 'es') || a.token.localeCompare(b.token, 'es'));
 }
 
-function formatEntry(item, prefixes, config) {
+function formatEntry(item, prefixes, config, registry) {
+  const main = registry.canonical(item.plugin, item.token);
   const aliases = [...new Set([
+    item.plugin.command,
     ...(item.plugin.aliases || []),
-    ...(config.aliases[commandPluginKey(item.plugin)] || []),
-  ])].filter(alias => alias !== item.token);
-  const access = item.plugin.ownerOnly
-    ? 'propietario'
-    : item.plugin.module === 'groups'
-      ? 'administrador del grupo; algunas acciones requieren que el bot también sea administrador'
-      : item.plugin.module
-        ? `módulo ${item.plugin.module}`
-        : 'según permisos del chat';
+    ...registry.customAliases(item.plugin, config),
+  ])].filter(alias => commandName(alias) !== commandName(item.token) && registry.canonical(item.plugin, alias) === main);
+  const access = item.plugin.ownerOnly || item.category === 'propietario'
+    ? 'el propietario del bot'
+    : commandName(item.token) === 'denuncia'
+      ? 'cualquier persona del grupo'
+      : item.plugin.module === 'groups'
+        ? 'administradores del grupo'
+        : item.plugin.module === 'admin'
+          ? 'administradores del grupo administrativo'
+          : item.plugin.module
+            ? `todos, si *${moduleLabel(item.plugin.module)}* está activo en el chat`
+            : 'todos';
   const prefix = prefixes[0];
-  const currentUsage = item.usage.replace(/^[.#\/]+/u, prefix);
+  const name = commandName(item.token);
   return [
-    `• *${prefix}${commandName(item.token)}*`,
-    `  ${item.description}`,
-    `  Uso: \`${currentUsage}\``,
-    `  Acceso: ${access}`,
-    aliases.length ? `  Alias: ${aliases.map(alias => `${prefix}${commandName(alias)}`).join(', ')}` : '',
-    prefixes.length ? `  Prefijo global: ${prefix}` : '',
-  ].filter(Boolean).join('\n');
+    `*${prefix}${name}*`,
+    item.description,
+    '',
+    `› Uso: \`${withPrefix(item.usage, prefix)}\``,
+    item.example && item.example !== item.usage ? `› Ejemplo: \`${withPrefix(item.example, prefix)}\`` : null,
+    `› Quién: ${access}`,
+    ['kick', 'add', 'promote', 'demote', 'silence', 'antilink'].includes(name) ? '› Necesita que SHADOW sea administrador del grupo' : null,
+    aliases.length ? `› También: ${aliases.map(alias => `\`${prefix}${commandName(alias)}\``).join(', ')}` : null,
+  ].filter(line => line !== null).join('\n');
 }
 
 function createMenuPlugin({ registry = commandRegistry, store = integrationStore } = {}) {
   async function handler(message, _sock, reply, isGroup, body, owner = false) {
     const chatId = message?.key?.remoteJid || '';
-    if (!owner && !isChatAllowed(isGroup, chatId)) {
-      return reply('Los comandos están deshabilitados para este chat.');
-    }
     const config = store.get();
-    const effectivePrefix = message?.effectivePrefix || config.prefixes[0];
-    const effectivePrefixes = [effectivePrefix];
+    const settings = config.settings || {};
+    const allowed = isGroup
+      ? settings.groups !== false && (!settings.allowedGroups?.length || settings.allowedGroups.includes(chatId))
+      : settings.private !== false;
+    if (!owner && !allowed) {
+      return reply(dialog.denied('Bot desactivado aquí', 'El propietario no ha activado los comandos en este chat.'));
+    }
+    const prefix = message?.effectivePrefix || config.prefixes[0];
     const words = body.trim().split(/\s+/);
+    const requestedCommand = commandName(words[0] || '');
+    if (requestedCommand === 'version' || requestedCommand === 'verision') {
+      return reply(readVersionNote());
+    }
     const action = commandName(words[1] || '');
-    const query = words.slice(2).join(' ').trim();
-    let items = commandItems(registry, { owner, chatId, isGroup, config });
+    const items = commandItems(registry, { owner, chatId, isGroup, config });
+    const main = mainItems(items, registry);
     if (action === 'buscar' || action === 'search') {
-      if (!query) return reply(`Escribe qué comando quieres buscar. Ejemplo: \`${effectivePrefix}menu buscar sticker\`.`);
-      const needle = query.toLocaleLowerCase();
-      items = items.filter(item =>
-        `${item.token} ${item.description} ${item.category} ${item.usage}`.toLocaleLowerCase().includes(needle),
-      );
-      if (!items.length) return reply(`No encontré comandos que coincidan con "${query}".`);
+      const query = words.slice(2).join(' ').trim();
+      if (!query) return reply(dialog.usage('Buscar un comando', [[`${prefix}menu buscar sticker`]]));
+      const needle = query.toLocaleLowerCase('es');
+      const matches = item => `${item.token} ${item.description} ${item.category} ${item.usage}`.toLocaleLowerCase('es').includes(needle);
+      // Si solo coincide otro nombre (#ia), se muestra el comando al que pertenece.
+      const found = main.filter(item => matches(item) || items.some(other => other.plugin === item.plugin
+        && registry.canonical(other.plugin, other.token) === commandName(item.token) && matches(other)));
+      if (!found.length) return reply(dialog.warn('Sin resultados', `No encontré comandos que coincidan con "${query}". Mira la lista con \`${prefix}menu\`.`));
+      const extra = found.length - PAGE_SIZE;
       return reply([
-        `*SHADOW · Resultados para "${query}"*`,
-        '',
-        ...items.slice(0, PAGE_SIZE).map(item => formatEntry(item, effectivePrefixes, config)),
-        items.length > PAGE_SIZE ? `\nHay ${items.length - PAGE_SIZE} resultados más. Usa una búsqueda más específica.` : '',
-      ].filter(Boolean).join('\n\n'));
+        `*🔎 Resultados para "${query}": ${found.length}*`,
+        ...found.slice(0, PAGE_SIZE).map(item => shortEntry(item, prefix)),
+        extra > 0 ? `_Y ${extra} más. Escribe algo más concreto para verlos._` : `Para ver cómo se usa uno: \`${prefix}menu ${commandName(found[0].token)}\``,
+      ].join('\n\n'));
     }
 
     if (action === 'pagina' || action === 'page') {
       const page = Number.parseInt(words[2], 10);
-      if (!Number.isInteger(page) || page < 1) return reply(`Uso: \`${effectivePrefix}menu pagina <número>\`.`);
-      const start = (page - 1) * PAGE_SIZE;
-      if (start >= items.length) return reply(`La página debe estar entre 1 y ${Math.max(1, Math.ceil(items.length / PAGE_SIZE))}.`);
-      return reply(formatPage(items, effectivePrefixes, page));
+      if (!Number.isInteger(page) || page < 1) return reply(dialog.warn('Falta el número de página', `Uso: \`${prefix}menu pagina 2\``));
+      const total = Math.max(1, Math.ceil(main.length / PAGE_SIZE));
+      if (page > total) return reply(dialog.warn('Esa página no existe', `La página debe estar entre 1 y ${total}.`));
+      return reply(formatPage(main, prefix, page));
     }
 
     if (words[1]) {
       const target = words[1].toLowerCase();
+      // Sin prefijo, "descargas" o "ia" son temas; con él, #ia es el comando.
+      const category = /^[\p{L}\p{N}]/u.test(target) ? CATEGORY_ORDER.find(key => CATEGORIES[key].words.includes(target)) : null;
+      const inCategory = category ? main.filter(item => item.category === category) : [];
+      if (inCategory.length > 1) return reply(formatCategory(category, inCategory, prefix));
       const plugin = registry.resolve(target)
-        || (typeof registry.resolveWithPrefix === 'function' ? registry.resolveWithPrefix(target, effectivePrefix) : null)
+        || (typeof registry.resolveWithPrefix === 'function' ? registry.resolveWithPrefix(target, prefix) : null)
         || registry.resolve(`${config.prefixes[0]}${commandName(target)}`);
-      if (!plugin) return reply(`No existe el comando "${target}". Usa \`${effectivePrefix}menu\` para consultar la lista.`);
-      const item = items.find(entry => entry.plugin === plugin && entry.token.toLowerCase() === target)
-        || items.find(entry => entry.plugin === plugin);
-      if (!item) return reply(`El comando "${target}" está deshabilitado o no está permitido en este chat.`);
-      return reply(formatEntry(item, effectivePrefixes, config));
+      const hidden = plugin && ((plugin.ownerOnly && !owner) || plugin.id === 'shadow');
+      if (category && (!plugin || hidden) && category !== 'propietario') {
+        return reply(dialog.denied(`${categoryText(category)}: no disponible aquí`, 'Ninguno de esos comandos está activo para ti en este chat.'));
+      }
+      if (!plugin || hidden) return reply(dialog.warn('Comando no encontrado', `No existe *${target}*. Mira la lista con \`${prefix}menu\`.`));
+      const name = commandName(target);
+      const item = items.find(entry => entry.plugin === plugin && commandName(entry.token) === name)
+        || items.find(entry => entry.plugin === plugin && commandName(entry.token) === registry.canonical(plugin, target));
+      if (!item) return reply(dialog.denied('No disponible aquí', `*${prefix}${name}* existe, pero no está activo en este chat.`));
+      return reply(formatEntry(item, [prefix], config, registry));
     }
 
-    if (!owner && isGroup && getSetting('groups') === false) {
-      return reply('Los comandos están deshabilitados para este grupo.');
-    }
-    return reply(formatPage(items, effectivePrefixes, 1));
+    return reply(formatMenu(main, prefix));
   }
 
   return {
     id: 'help',
     command: '#menu',
-    aliases: ['#ayuda', '#help', '#comandos'],
+    aliases: ['#ayuda', '#help', '#comandos', '#version', '#verision'],
     handler,
   };
 }
 
-function formatPage(items, prefixes, page) {
-  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
-  const start = (page - 1) * PAGE_SIZE;
-  const visible = items.slice(start, start + PAGE_SIZE);
+const withPrefix = (text, prefix) => prefix + text.replace(/^[.#\/]+/u, '');
+const useText = (item, prefix) => withPrefix(item.usage, prefix);
+const shortEntry = (item, prefix) => `\`${useText(item, prefix)}\`\n${item.description}`;
+
+function byCategory(items) {
   const groups = new Map();
-  for (const item of visible) {
+  for (const item of items) {
     if (!groups.has(item.category)) groups.set(item.category, []);
     groups.get(item.category).push(item);
   }
-  const prefix = prefixes[0];
-  const lines = [
-    '*SHADOW · Centro de comandos*',
-    `Página ${page}/${totalPages} · ${items.length} comandos visibles`,
-    `Prefijo: ${prefix}`,
+  return groups;
+}
+
+/** Vista general: todos los comandos por tema en un solo mensaje. */
+function formatMenu(items, prefix) {
+  const groups = byCategory(items);
+  const sample = groups.has('descargas') ? ['descargas', 'play'] : ['stickers', 's'];
+  return [
+    '*🌑 SHADOW · Centro de comandos*',
+    items.length === 1 ? '1 comando disponible para ti' : `${items.length} comandos disponibles para ti`,
     '',
-    ...[...groups.entries()].flatMap(([category, entries]) => [
-      `*${category.toLocaleUpperCase()}*`,
-      ...entries.map(item => `• \`${prefix}${commandName(item.token)}\` — ${item.description}`),
+    ...[...groups].flatMap(([category, entries]) => [
+      `*${categoryText(category)}*`,
+      entries.map(item => `\`${prefix}${commandName(item.token)}\``).join('  '),
       '',
     ]),
-    `Ayuda individual: \`${prefix}menu <comando>\` · Buscar: \`${prefix}menu buscar <texto>\``,
-    totalPages > 1 ? `Siguiente: \`${prefix}menu pagina ${Math.min(page + 1, totalPages)}\`` : '',
-    `_Stickers de video: hasta ${stickerSeconds(false)} s para usuarios._`,
-  ];
-  return lines.filter(Boolean).join('\n');
+    '*¿Qué hace cada uno?*',
+    `› \`${prefix}menu ${sample[0]}\` — explica los de ese tema`,
+    `› \`${prefix}menu ${sample[1]}\` — explica ese comando`,
+    `› \`${prefix}menu buscar sticker\` — busca por palabra`,
+  ].join('\n');
+}
+
+function formatCategory(category, items, prefix) {
+  return [
+    `*${categoryText(category)}*`,
+    ...items.map(item => shortEntry(item, prefix)),
+    ...(category === 'multimedia' ? [`_Los stickers de video duran hasta ${stickerSeconds(false)} segundos._`] : []),
+    `Más detalles de uno: \`${prefix}menu ${prefix}${commandName(items[0].token)}\``,
+  ].join('\n\n');
+}
+
+function formatPage(items, prefix, page) {
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const start = (page - 1) * PAGE_SIZE;
+  return [
+    `*🌑 SHADOW · Página ${page}/${totalPages}*`,
+    ...[...byCategory(items.slice(start, start + PAGE_SIZE))].flatMap(([category, entries]) => [
+      `*${categoryText(category)}*`,
+      ...entries.map(item => shortEntry(item, prefix)),
+    ]),
+    ...(page < totalPages ? [`Siguiente: \`${prefix}menu pagina ${page + 1}\``] : []),
+  ].join('\n\n');
 }
 
 const plugin = createMenuPlugin();

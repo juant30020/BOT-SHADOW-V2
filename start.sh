@@ -86,6 +86,19 @@ if [ "$NODE_MAJOR" -lt 20 ]; then
   exit 1
 fi
 
+if [ "$IS_TERMUX" = 1 ]; then
+  if ! command -v python >/dev/null 2>&1; then
+    echo "Instalando Python para descargas de Instagram..."
+    pkg install -y python || { echo "No se pudo instalar Python."; exit 1; }
+  fi
+  if ! command -v instaloader >/dev/null 2>&1; then
+    echo "Instalando/actualizando instaloader para Instagram..."
+    python -m pip install --upgrade instaloader || { echo "No se pudo instalar instaloader."; exit 1; }
+  fi
+  INSTALOADER_BIN=$(command -v instaloader 2>/dev/null || true)
+  [ -n "$INSTALOADER_BIN" ] && export INSTALOADER_PATH="$INSTALOADER_BIN"
+fi
+
 if ! node scripts/check-media-tools.js; then
   if [ "$IS_TERMUX" = 1 ] && ! node -e 'require("./config/env").loadEnv();process.exit(process.env.FFMPEG_PATH ? 0 : 1)' >/dev/null; then
     echo "Instalando ffmpeg en Termux..."
@@ -164,6 +177,10 @@ command -v termux-wake-lock >/dev/null && echo "Para que el bot no se cierre al 
 
 while true; do
   node index.js
+  CODE=$?
+  # 42 = detención pedida por una persona; 43 = reinicio pedido desde el panel o WhatsApp.
+  [ "$CODE" -eq 42 ] && { echo "SHADOW se detuvo correctamente."; break; }
+  [ "$CODE" -eq 43 ] && { echo "Reiniciando SHADOW..."; sleep 1; continue; }
   echo "El bot se cerró. Reiniciando en 5 s (Ctrl+C para salir)."
   sleep 5
 done

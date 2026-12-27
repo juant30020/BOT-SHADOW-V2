@@ -1,8 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { integrationStore } = require('./integration');
-
-const OWNERS_FILE = path.join(__dirname, 'owners.json');
+const { OWNERS_FILE, AUTH_DIR } = require('./paths');
+const { identity } = require('../services/identity');
 
 const cleanNumber = (n) => String(n || '').replace(/\D/g, '');
 
@@ -66,14 +66,14 @@ function isOwner(senderId) {
   return !!normalized && OWNERS.includes(normalized);
 }
 
-const AUTH_DIR = path.join(__dirname, '..', 'baileys_auth_info');
-
 /** Número real detrás de un LID (WhatsApp oculta el número), según el mapeo que guarda Baileys. */
 function phoneFromLid(jid, authDir = AUTH_DIR) {
   const s = String(jid || '');
   if (!s.endsWith('@lid')) return null;
   const lid = cleanNumber(s.split('@')[0].split(':')[0]);
   if (!lid) return null;
+  // El directorio compartido evita releer el disco en cada mensaje.
+  if (authDir === AUTH_DIR) return identity.phoneOf(`${lid}@lid`);
   try {
     return cleanNumber(JSON.parse(fs.readFileSync(path.join(authDir, `lid-mapping-${lid}_reverse.json`), 'utf8')));
   } catch {

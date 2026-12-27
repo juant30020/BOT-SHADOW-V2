@@ -42,10 +42,10 @@ const SITES_TEXT = 'TikTok, Facebook, X, YouTube, Instagram o Pinterest';
 const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
 const IG_SHORTCODE_RE = /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/;
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']);
-const MISSING_MSG = '*⚙️ Descargas no disponibles*\n\nFalta instalar yt-dlp en el bot. La descarga de enlaces aún no está habilitada.';
-const IG_MISSING_MSG = '*⚙️ Descargas de Instagram no disponibles*\n\nFalta instalar instaloader en el bot.';
+const MISSING_MSG = '*⚙️ Descargas no disponibles*\n\nAl bot le falta una herramienta (yt-dlp) para usar enlaces. Mientras tanto, envía el archivo con `#s`.';
+const IG_MISSING_MSG = '*⚙️ Descargas de Instagram no disponibles*\n\nAl bot le falta una herramienta (instaloader) para Instagram. Mientras tanto, envía el archivo con `#s`.';
 const DOWNLOAD_TIMEOUT_MSG = '*❌ Tiempo de descarga agotado*\n\nEl enlace tardó demasiado en descargarse. Prueba con otro.';
-const VIDEO_TOO_BIG_MSG = '*⚠️ Límite de tamaño del video excedido*\n\nEl video supera el límite de *50 MB*.';
+const VIDEO_TOO_BIG_MSG = '*⚠️ Video demasiado pesado*\n\nEl video supera el límite de *50 MB*.';
 const NOT_A_PIN_MSG = '*⚠️ El enlace no es un pin*\n\nEl enlace de Pinterest no corresponde a un pin.';
 const PIN_ERROR_MSG = '*❌ Error de Pinterest*\n\nNo se pudo descargar el pin.';
 let ytDlpMissing = false;
@@ -176,10 +176,11 @@ function downloadError(err, youtube = false) {
   else if (err.killed) e.userMsg = DOWNLOAD_TIMEOUT_MSG;
   else if (msg.includes('max-filesize') || msg.includes('larger than max')) e.userMsg = VIDEO_TOO_BIG_MSG;
   else if (youtube && (msg.includes('http error 403') || msg.includes('ffmpeg exited'))) {
-    e.userMsg = '*❌ Descarga bloqueada por YouTube*\n\nEs posible que yt-dlp esté desactualizado.\n\n_El dueño del bot puede actualizarlo con:_\n`pip install -U yt-dlp`';
+    e.userMsg = '*❌ Descarga bloqueada por YouTube*\n\nPrueba con otro video. Si pasa con todos, el propietario del bot debe actualizar yt-dlp:\n`pip install -U yt-dlp`';
   }
   else if (msg.includes('http error 429') || msg.includes('http error 403')) e.userMsg = '*🕐 Descargas limitadas*\n\nLa plataforma está limitando temporalmente las descargas. Inténtalo de nuevo en unos minutos.';
   else if (msg.includes('private') || msg.includes('login') || msg.includes('cookies')) e.userMsg = '*🔒 Video restringido*\n\nEl video es privado o requiere iniciar sesión. Utiliza un enlace público.';
+  else if (msg.includes('unsupported url') && msg.includes('tiktok.com') && msg.includes('/photo/')) e.userMsg = '*ⓘ Es una galería de fotos*\n\nDe TikTok solo se pueden usar videos. Guarda la foto y envíala con `#s`.';
   else if (msg.includes('unsupported url')) e.userMsg = `*⚠️ Plataforma no compatible*\n\nNo se reconoce el enlace. Utiliza uno de ${SITES_TEXT}.`;
   else e.userMsg = '*❌ No se pudo descargar el enlace*\n\nComprueba que el contenido sea público e inténtalo de nuevo.';
   return e;
@@ -297,7 +298,7 @@ async function downloadPinterestImage(url, base, imageUrl) {
   } catch (err) {
     await fsp.unlink(file).catch(() => {});
     throw Object.assign(new Error(`pinterest imagen: ${err.message}`), {
-      userMsg: err.tooBig ? '*⚠️ Límite de tamaño de la imagen excedido*\n\nLa imagen supera el límite de *50 MB*.' : PIN_ERROR_MSG,
+      userMsg: err.tooBig ? '*⚠️ Imagen demasiado pesada*\n\nLa imagen supera el límite de *50 MB*.' : PIN_ERROR_MSG,
     });
   }
   return { file, isVideo: ext === 'gif' };

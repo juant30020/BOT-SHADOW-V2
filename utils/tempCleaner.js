@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const logger = require('./logger');
 
-const TEMP_DIR = path.join(__dirname, '..', 'temp');
+const { TEMP_DIR } = require('../config/paths');
 const DEFAULT_MAX_AGE = 2 * 60 * 60 * 1000;
 const INTERVAL = 30 * 60 * 1000;
 let maxAgeResolver = () => DEFAULT_MAX_AGE;

@@ -1,11 +1,17 @@
 const fs = require('fs');
 const path = require('path');
+const { TEMP_DIR } = require('../config/paths');
 
 async function sendReaction(sock, message, emoji) {
+  if (!sock?.sendMessage || !message?.key?.remoteJid || !emoji) return;
+  if (message.__shadowReaction === emoji) return;
+  message.__shadowReaction = emoji;
   try {
-    await sock.sendMessage(message.key.remoteJid, {
+    // Las reacciones no deben bloquear el comando detrás del limitador de envíos.
+    // La cola sigue garantizando orden y límites, pero el handler puede continuar.
+    Promise.resolve(sock.sendMessage(message.key.remoteJid, {
       react: { text: emoji, key: message.key },
-    });
+    })).catch(() => {});
   } catch {}
 }
 
@@ -66,7 +72,7 @@ function getMessageContent(message) {
 
 function filepathTemp(prefix, ext = '.tmp') {
   const name = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}${ext}`;
-  const dir = path.join(__dirname, '..', 'temp');
+  const dir = TEMP_DIR;
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return path.join(dir, name);
 }

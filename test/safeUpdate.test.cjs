@@ -65,7 +65,7 @@ test('un fallo de merge no ordena operaciones destructivas', () => {
 });
 test('los arrancadores no contienen actualización HTTP ni reset destructivo', () => {
   const root = path.join(__dirname, '..');
-  const sources = ['start.sh', 'iniciar.bat', 'utils/gitRepair.js', 'utils/updater.js']
+  const sources = ['start.sh', 'SHADOW-INICIAR.bat', 'utils/gitRepair.js', 'utils/updater.js']
     .map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
   assert.doesNotMatch(sources, /git\s+pull|reset\s+--hard|git\s+clean|raw\.githubusercontent|api\.github\.com/i);
   assert.match(fs.readFileSync(path.join(root, 'start.sh'), 'utf8'), /^#!\/usr\/bin\/env bash/);

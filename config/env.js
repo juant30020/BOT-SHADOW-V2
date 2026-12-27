@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
+const { ENV_FILE } = require('./paths');
 
 function parseValue(value) {
   const text = value.trim();
@@ -14,7 +14,7 @@ function parseValue(value) {
   return text.replace(/\s+#.*$/, '').trim();
 }
 
-function loadEnv(file = path.join(__dirname, '..', '.env'), target = process.env) {
+function loadEnv(file = ENV_FILE, target = process.env) {
   let contents;
   try { contents = fs.readFileSync(file, 'utf8'); } catch (error) {
     if (error.code === 'ENOENT') return false;
