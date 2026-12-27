@@ -1,9 +1,9 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
+const { PURGA_DB_FILE } = require('../config/paths');
+const { DeferredSaver, openDatabaseFile } = require('../utils/persistence');
 
-const DB_FILE = path.join(__dirname, 'data', 'purga.sqlite');
+const DB_FILE = PURGA_DB_FILE;
 let sqlPromise;
 
 function loadSql() {
@@ -13,19 +13,22 @@ function loadSql() {
 }
 
 class PurgaStore {
-  constructor(file = DB_FILE, { saveDebounceMs = 200 } = {}) {
+  constructor(file = DB_FILE, { saveDebounceMs = 1000 } = {}) {
     this.file = file;
     this.db = null;
-    this.saveDebounceMs = saveDebounceMs;
-    this.dirty = false;
-    this.saveTimer = null;
+    this.saver = new DeferredSaver({
+      file,
+      label: 'la base de LA PURGA',
+      debounceMs: saveDebounceMs,
+      maxWaitMs: Math.max(saveDebounceMs, 3000),
+      serialize: () => Buffer.from(this.db.export()),
+    });
   }
 
   async open() {
     if (this.db) return this;
     const SQL = await loadSql();
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    this.db = fs.existsSync(this.file) ? new SQL.Database(fs.readFileSync(this.file)) : new SQL.Database();
+    this.db = openDatabaseFile(SQL, this.file, { label: 'La base de LA PURGA' });
     this.db.run('PRAGMA foreign_keys = ON');
     this.db.run(`CREATE TABLE IF NOT EXISTS groups (role TEXT PRIMARY KEY, jid TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, principal_jid TEXT NOT NULL, admin_jid TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, finalized_at INTEGER);
@@ -38,39 +41,14 @@ class PurgaStore {
     return this;
   }
 
-  save() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (!this.db) return;
-    const temp = `${this.file}.tmp`;
-    fs.writeFileSync(temp, Buffer.from(this.db.export()));
-    try { fs.renameSync(temp, this.file); } catch { fs.copyFileSync(temp, this.file); fs.unlinkSync(temp); }
-    this.dirty = false;
-  }
-
-  flush() {
-    if (this.dirty && this.db) this.save();
-  }
-
-  scheduleSave() {
-    this.dirty = true;
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      if (this.dirty && this.db) this.save();
-    }, this.saveDebounceMs);
-    this.saveTimer.unref?.();
-  }
+  get dirty() { return this.saver.dirty; }
+  save() { if (this.db) this.saver.flushSync(); }
+  flush() { if (this.dirty) this.save(); }
+  scheduleSave() { this.saver.schedule(); }
 
   close() {
-    this.flush();
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.db) {
+    if (!this.db) return;
+    try { this.saver.close(); } finally {
       this.db.close();
       this.db = null;
     }
@@ -115,6 +93,7 @@ class PurgaStore {
     this.run('UPDATE participants SET messages=messages+1, active_at=COALESCE(active_at, ?) WHERE event_id=? AND jid=?', [at, eventId, jid], { immediate: false });
     return true;
   }
+  hasMember(eventId, jid) { return !!this.one('SELECT 1 AS found FROM participants WHERE event_id=? AND jid=?', [eventId, jid]); }
   exclude(eventId, jid, reason, at = Date.now()) { return this.run('UPDATE participants SET excluded_at=?, exclusion_reason=? WHERE event_id=? AND jid=? AND excluded_at IS NULL', [at, reason || 'Exclusión autorizada', eventId, jid]); }
   members(eventId, where = '1=1') { return this.all(`SELECT * FROM participants WHERE event_id=? AND ${where} ORDER BY jid`, [eventId]); }
   summary(eventId) {
@@ -125,7 +104,9 @@ class PurgaStore {
   startGap(eventId, at = Date.now()) { if (!this.one('SELECT id FROM disconnects WHERE event_id=? AND ended_at IS NULL', [eventId])) this.run('INSERT INTO disconnects(event_id,started_at) VALUES(?,?)', [eventId, at]); }
   endGaps(eventId, at = Date.now()) { this.run('UPDATE disconnects SET ended_at=? WHERE event_id=? AND ended_at IS NULL', [at, eventId]); }
   gaps(eventId, now = Date.now()) { return this.all('SELECT * FROM disconnects WHERE event_id=? ORDER BY started_at', [eventId]).map(gap => ({ ...gap, seconds: Math.max(0, ((gap.ended_at || now) - gap.started_at) / 1000) })); }
-  finish(eventId, status, at = Date.now()) { this.run('UPDATE events SET status=?, finalized_at=? WHERE id=? AND status=?', [status, at, eventId, 'active']); this.endGaps(eventId, at); this.log(eventId, status, 'Evento cerrado', at); }
+  finish(eventId, status, at = Date.now()) { this.run('UPDATE events SET status=?, finalized_at=? WHERE id=? AND status=?', [status, at, eventId, 'active']); this.endGaps(eventId, at);
+    // Los identificadores solo evitan contar dos veces durante la ronda; cerrada, ya no se usan.
+    this.run('DELETE FROM message_ids WHERE event_id=?', [eventId], { immediate: false }); this.log(eventId, status, 'Evento cerrado', at); }
   history(eventId, limit = 30) { return this.all('SELECT * FROM history WHERE event_id=? ORDER BY id DESC LIMIT ?', [eventId, limit]); }
 }
 

@@ -3,10 +3,13 @@
 const { redact } = require('../notifications/service');
 
 const SECRET_KEYS_RE = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token|authorization|cookie|csrf|private[_-]?key|noise[_-]?key|enc[_-]?key|signed[_-]?pre[_-]?key|creds)/i;
+// Estados y contadores (apiKeyStatus, totalTokens…) no son secretos y el panel los necesita.
+const SAFE_KEYS_RE = /(?:Status|Configured|Enabled|Url)$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function redactText(value) {
-  return redact(String(value || ''))
+  // El recorte a 3000 es para avisos de WhatsApp; aquí partiría códigos QR y documentos.
+  return redact(String(value || ''), Infinity)
     .replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
     .replace(/\b(?:gsk|sk)-[A-Za-z0-9_-]{8,}\b/gi, '[redacted]')
     .replace(/((?:GROQ|WAKAFY|OPENAI|SHADOW_PANEL)_[A-Z0-9_]*(?:KEY|PASSWORD|SECRET|TOKEN)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]');
@@ -28,13 +31,13 @@ function redactSensitive(value, depth = 0, seen = new WeakSet()) {
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.slice(0, 200).map(item => redactSensitive(item, depth + 1, seen));
+      return value.slice(0, 5000).map(item => redactSensitive(item, depth + 1, seen));
     }
 
     const out = {};
     for (const [key, item] of Object.entries(value)) {
       if (FORBIDDEN_KEYS.has(key)) continue;
-      if (SECRET_KEYS_RE.test(key) && item !== undefined && item !== null && item !== '') {
+      if (SECRET_KEYS_RE.test(key) && !SAFE_KEYS_RE.test(key) && typeof item !== 'number' && item !== undefined && item !== null && item !== '') {
         out[key] = typeof item === 'boolean' ? item : '[redacted]';
       } else {
         out[key] = redactSensitive(item, depth + 1, seen);

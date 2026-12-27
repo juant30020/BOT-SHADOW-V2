@@ -75,6 +75,29 @@ test('policyEngine aplica prefijo, módulos, bloqueos y permisos por grupo de fo
   assert.equal(g3Normal.allowed, false);
   assert.equal(g3Normal.reason, 'module-disabled');
 
+  env.store.update(config => {
+    config.botAdmins = ['573001112233'];
+    config.modules.ai = false;
+  });
+  const botAdminDisabled = policy.evaluateMessage({
+    chatId: '333@g.us', isGroup: true, senderId: '573001112233@s.whatsapp.net', cmdToken: '#ai', owner: false,
+  });
+  assert.equal(botAdminDisabled.allowed, false);
+  assert.equal(botAdminDisabled.reason, 'module-disabled');
+
+  const ownerDisabled = policy.evaluateMessage({
+    chatId: '333@g.us', isGroup: true, senderId: '573999000111@s.whatsapp.net', cmdToken: '#ai', owner: true,
+  });
+  assert.equal(ownerDisabled.allowed, true);
+
+  env.store.update(config => { config.modules.ai = true; });
+  const botAdminEnabled = policy.evaluateMessage({
+    chatId: '333@g.us', isGroup: true, senderId: '573001112233@s.whatsapp.net', cmdToken: '#ai', owner: false,
+  });
+  assert.equal(botAdminEnabled.allowed, true);
+
+  env.store.update(config => { config.botAdmins = []; });
+
   const g2Blocked = policy.evaluateMessage({
     chatId: '222@g.us', isGroup: true, senderId: '573001112233@s.whatsapp.net', cmdToken: '#s', owner: false,
   });

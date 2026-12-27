@@ -8,6 +8,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { startControlCenter } = require('../control-center');
+const { ControlCenterDB } = require('../control-center/db');
 const { createIntegrationStore } = require('../config/integration');
 const { CommandRegistry } = require('../core/commandRegistry');
 const { loadPlugins } = require('../core/pluginCatalog');
@@ -182,7 +183,7 @@ test('escucha por defecto en 127.0.0.1, exige autenticación/CSRF y aisla overri
 
   const cmdRes = await fetch(`${base}/api/commands`, { headers: { cookie } });
   const cmdData = await cmdRes.json();
-  assert.equal(cmdData.items.length, 61);
+  assert.equal(cmdData.items.length, 82);
 
   const settingsRes = await fetch(`${base}/api/settings`, { headers: { cookie } });
   const settingsText = await settingsRes.text();
@@ -242,4 +243,34 @@ test('bloquea habilitar LAN mientras no se haya cambiado la contraseña inicial 
     body: JSON.stringify({ lanEnabled: true }),
   });
   assert.equal(lanAttempt.status, 400);
+});
+
+test('sin certificado el panel nunca escucha fuera del equipo, aunque la base lo pida', async t => {
+  const env = fixture();
+  t.after(() => env.clean());
+  const old = new ControlCenterDB(env.dbFile);
+  await old.open();
+  old.setSettings({ lanEnabled: true, host: '0.0.0.0' });
+  old.close();
+  const cc = await startControlCenter({
+    dbFile: env.dbFile, bootstrapPasswordFile: env.bootstrapPasswordFile, port: 0, store: env.store,
+    registry: env.registry, notificationCenter: env.notifications, telemetryIntervalMs: 60_000,
+  });
+  t.after(() => cc.stop());
+  assert.equal(cc.listening.host, '127.0.0.1');
+  assert.equal(cc.db.getSetting('lanEnabled'), false);
+  for (const item of Object.values(os.networkInterfaces()).flat().filter(net => net.family === 'IPv4' && !net.internal)) {
+    await assert.rejects(fetch(`http://${item.address}:${cc.listening.port}/`, { signal: AbortSignal.timeout(3000) }), item.address);
+  }
+
+  const base = `http://127.0.0.1:${cc.listening.port}`;
+  const post = (url, body, headers = {}, method = 'POST') => fetch(base + url, { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const enter = async password => { const res = await post('/api/auth/login', { password }); return { cookie: res.headers.get('set-cookie').split(';')[0], 'x-csrf-token': (await res.json()).csrfToken }; };
+  const initial = fs.readFileSync(env.bootstrapPasswordFile, 'utf8').trim();
+  assert.equal((await post('/api/auth/password', { currentPassword: initial, newPassword: 'PanelDePruebas#2026' }, await enter(initial))).status, 200);
+  const session = await enter('PanelDePruebas#2026');
+  assert.equal((await post('/api/settings', { lanEnabled: true }, session, 'PATCH')).status, 409);
+  assert.equal((await post('/api/config/import', { version: 1, panelSettings: { lanEnabled: true } }, session)).status, 200);
+  assert.equal(cc.db.getSetting('lanEnabled'), false);
+  for (const url of ['/api/settings', '/api/dashboard', '/api/security', '/api/whatsapp', '/api/backups', '/api/errors']) assert.equal((await fetch(base + url)).status, 401, url);
 });

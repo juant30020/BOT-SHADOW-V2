@@ -444,7 +444,7 @@ function getErrorMessage(error) {
   if (error.systemKill) return '*❌ Conversión interrumpida*\n\nEl dispositivo del bot detuvo la conversión. Inténtalo de nuevo en un momento.';
   if (msg.includes('timeout')) return '*❌ Tiempo de espera agotado*\n\nLa conversión tardó demasiado. Inténtalo de nuevo.';
   if (msg.includes('ffmpeg')) return '*❌ Conversión fallida*\n\nNo se pudo convertir el archivo. Prueba con otra imagen o video.';
-  return '*❌ Error al crear el sticker*\n\nOcurrió un error durante el procesamiento.';
+  return '*❌ No se pudo crear el sticker*\n\nInténtalo de nuevo o prueba con otro archivo.';
 }
 
 async function makeAndSendSticker({
@@ -468,7 +468,7 @@ async function makeAndSendSticker({
     await sendSoundSticker(sock, jid, { sticker, ...sound }, { quoted: message });
     return sendReaction(sock, message, '✅');
   }
-  if (withSound) await reply('*ⓘ Video sin audio*\n\nEl video no contiene audio. Se convertirá en un sticker normal.');
+  if (withSound) await reply('*ⓘ El video no tiene sonido*\n\nTe lo envío como sticker normal.');
 
   await Promise.all([
     sock.sendMessage(jid, { sticker, secureMetaServiceLabel: true }, { quoted: message }),
@@ -506,8 +506,11 @@ async function stickerFromLink({ message, sock, reply, fail, link, body, withSou
     });
   } catch (error) {
     if (error instanceof FfmpegBusyError) return sendReaction(sock, message, '🕐');
-    logger.error(`Error en #s con link: ${error?.stack || error}`);
-    if (error?.userMsg === MISSING_MSG || error?.userMsg === IG_MISSING_MSG) toldMissing.add(`${sender}|${error.userMsg}`);
+    // Un enlace privado, largo o no compatible no es un fallo del bot: la persona ya recibe el motivo.
+    const missingTool = error?.userMsg === MISSING_MSG || error?.userMsg === IG_MISSING_MSG;
+    if (error?.userMsg && !missingTool) logger.info(`#s con enlace rechazado: ${error.message}`);
+    else logger.error(`Error en #s con link: ${error?.stack || error}`);
+    if (missingTool) toldMissing.add(`${sender}|${error.userMsg}`);
     await fail(getErrorMessage(error));
   } finally {
     activeJobs--;
@@ -534,10 +537,10 @@ function logCreating(message, kind, overlayText) {
 }
 
 const queueReply = (reply) => (ahead) => reply(
-  `*⏳ En cola*\n\n› Archivos por delante: ${ahead}\n\nTu solicitud se procesará cuando llegue su turno.`,
+  `*⏳ En espera*\n\n${ahead === 1 ? 'Hay un archivo' : `Hay ${ahead} archivos`} antes que el tuyo. Te lo envío en cuanto le toque.`,
 );
 
-const sizeText = (bytes) => `*⚠️ Límite de tamaño excedido*\n\n› Tamaño del archivo: ${(bytes / 1048576).toFixed(1)} MB\n› Límite permitido: ${MAX_FILE_SIZE / 1048576} MB\n\n_Reduce el tamaño del archivo e inténtalo de nuevo._`;
+const sizeText = (bytes) => `*⚠️ Archivo demasiado pesado*\n\nPesa ${(bytes / 1048576).toFixed(1)} MB y el máximo es ${MAX_FILE_SIZE / 1048576} MB. Prueba con uno más corto o más ligero.`;
 
 const handler = async (message, sock, reply, _isGroup, _body, owner = false) => {
   const jid = message.key.remoteJid;
@@ -558,8 +561,8 @@ const handler = async (message, sock, reply, _isGroup, _body, owner = false) => 
   if (link) return stickerFromLink({ message, sock, reply, fail, link, body, withSound, creatorName, maxSeconds });
   if (!media) {
     return fail(withSound
-      ? '*Sticker con audio*\n\nResponde a un video con `#s+a` o envía `#s+a <link>`.'
-      : '*Crear sticker*\n\nResponde a una imagen o video con `#s`, o envía `#s <link>`.\n\n_TikTok, Facebook, X, YouTube, Instagram y Pinterest._');
+      ? '*✏️ Crear un sticker con sonido*\n\n› Responde a un video con `#s+a`\n› O envía `#s+a` y un enlace'
+      : '*✏️ Crear un sticker*\n\n› Envía una imagen o video con el texto `#s`\n› Responde con `#s` a una que ya esté en el chat\n› Escribe `#s` y un enlace\n› Añade una frase: `#s hola`\n\n_Enlaces de TikTok, Facebook, X, YouTube, Instagram y Pinterest._');
   }
   if (media.invalid) return fail('*⚠️ Formato no compatible*\n\nEnvía una imagen, un video o un GIF e inténtalo de nuevo.');
   if (media.unsupported) return fail('*⚠️ Formato no compatible*\n\nFormatos admitidos:\n› Imágenes: JPG, PNG, GIF, WEBP y BMP.\n› Videos: MP4, WEBM, MOV, AVI y 3GP.');

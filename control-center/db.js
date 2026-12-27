@@ -2,9 +2,10 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const path = require('path');
+const { PANEL_DB_FILE } = require('../config/paths');
+const { DeferredSaver, openDatabaseFile } = require('../utils/persistence');
 
-const DEFAULT_DB_FILE = path.join(__dirname, '..', 'data', 'control-center.sqlite');
+const DEFAULT_DB_FILE = PANEL_DB_FILE;
 
 const DEFAULT_PANEL_SETTINGS = Object.freeze({
   port: 3737,
@@ -16,6 +17,9 @@ const DEFAULT_PANEL_SETTINGS = Object.freeze({
   perfRetentionDays: 14,
   downloadRetentionDays: 30,
   tempMaxAgeHours: 2,
+  tunnelEnabled: false,
+  autoBackup: true,
+  backupKeep: 5,
   maxErrorsStored: 5000,
   maxPerfSamples: 20000,
   alerts: {
@@ -196,14 +200,19 @@ const MIGRATIONS = [
 ];
 
 class ControlCenterDB {
-  constructor(file = DEFAULT_DB_FILE, { now = () => Date.now(), saveDebounceMs = 150 } = {}) {
+  constructor(file = DEFAULT_DB_FILE, { now = () => Date.now(), saveDebounceMs = 1500 } = {}) {
     this.file = file;
     this.now = now;
     this.saveDebounceMs = saveDebounceMs;
     this.db = null;
-    this.dirty = false;
-    this.saveTimer = null;
     this.opening = null;
+    this.saver = new DeferredSaver({
+      file,
+      label: 'la base de Control Center',
+      debounceMs: saveDebounceMs,
+      maxWaitMs: Math.max(saveDebounceMs, 6000),
+      serialize: () => Buffer.from(this.db.export()),
+    });
   }
 
   async open() {
@@ -211,10 +220,7 @@ class ControlCenterDB {
     if (this.opening) return this.opening;
     this.opening = (async () => {
       const SQL = await loadSql();
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      this.db = fs.existsSync(this.file)
-        ? new SQL.Database(fs.readFileSync(this.file))
-        : new SQL.Database();
+      this.db = openDatabaseFile(SQL, this.file, { label: 'La base de Control Center' });
       this.db.run('PRAGMA foreign_keys = ON');
       this.migrate();
       this.seedDefaults();
@@ -267,46 +273,19 @@ class ControlCenterDB {
     if (seeded) this.flush();
   }
 
+  get dirty() { return this.saver.dirty; }
+
   flush() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (!this.db) return;
-    const temp = `${this.file}.${process.pid}.tmp`;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    try {
-      fs.writeFileSync(temp, Buffer.from(this.db.export()), { mode: 0o600 });
-      try {
-        fs.renameSync(temp, this.file);
-      } catch {
-        fs.copyFileSync(temp, this.file);
-        try { fs.unlinkSync(temp); } catch {}
-      }
-      this.dirty = false;
-    } catch (error) {
-      try { fs.unlinkSync(temp); } catch {}
-      throw new Error(`No se pudo guardar la base de Control Center: ${error.message}`, { cause: error });
-    }
+    if (this.db) this.saver.flushSync();
   }
 
   scheduleSave() {
-    this.dirty = true;
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      if (this.dirty && this.db) this.flush();
-    }, this.saveDebounceMs);
-    this.saveTimer.unref?.();
+    this.saver.schedule();
   }
 
   close() {
-    if (this.dirty && this.db) this.flush();
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.db) {
+    if (!this.db) return;
+    try { this.saver.close(); } finally {
       this.db.close();
       this.db = null;
     }
@@ -344,6 +323,7 @@ class ControlCenterDB {
   getAllSettings() {
     const result = structuredClone(DEFAULT_PANEL_SETTINGS);
     for (const row of this.all('SELECT key, value_json FROM cc_settings')) {
+      if (row.key.startsWith('_')) continue; // Estado interno (segundo factor, nombres…): nunca sale por la API.
       result[row.key] = safeJsonParse(row.value_json, result[row.key]);
     }
     return result;
@@ -423,6 +403,27 @@ class ControlCenterDB {
 
   revokeAllSessions(username) {
     return this.run('UPDATE cc_sessions SET revoked_at=? WHERE username=? AND revoked_at IS NULL', [this.now(), username], { immediate: true });
+  }
+
+  listSessions(at = this.now()) {
+    return this.all('SELECT * FROM cc_sessions WHERE revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC', [at]);
+  }
+
+  /** Actividad agregada para los gráficos: solo cuenta lo que quedó registrado. */
+  usageStats(days = 14) {
+    const since = this.now() - days * 86_400_000;
+    const day = "strftime('%Y-%m-%d', created_at/1000, 'unixepoch', 'localtime')";
+    return {
+      commandsByDay: this.all(`SELECT ${day} AS day, COUNT(*) AS total, SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failed FROM cc_perf_samples WHERE kind='command' AND created_at>=? GROUP BY day ORDER BY day`, [since]),
+      topCommands: this.all("SELECT name, COUNT(*) AS total, SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failed, AVG(duration_ms) AS avg_ms FROM cc_perf_samples WHERE kind='command' AND created_at>=? GROUP BY name ORDER BY total DESC LIMIT 12", [since]),
+      topGroups: this.all("SELECT group_jid AS jid, COUNT(*) AS total FROM cc_perf_samples WHERE kind='command' AND group_jid IS NOT NULL AND created_at>=? GROUP BY group_jid ORDER BY total DESC LIMIT 8", [since]),
+      downloads: this.all("SELECT platform, COUNT(*) AS total, SUM(CASE WHEN status='ok' THEN 0 ELSE 1 END) AS failed, AVG(latency_ms) AS avg_ms, SUM(COALESCE(size_bytes,0)) AS bytes FROM cc_downloads WHERE created_at>=? GROUP BY platform ORDER BY total DESC", [since]),
+    };
+  }
+
+  /** Cierra las alertas de una regla cuya causa ya desapareció. */
+  resolveAlerts(rule) {
+    return this.run("UPDATE cc_alerts SET status='resolved', resolved_at=? WHERE rule=? AND status IN ('active','acknowledged')", [this.now(), rule], { immediate: false });
   }
 
   purgeExpiredSessions() {
@@ -543,6 +544,9 @@ class ControlCenterDB {
     const nextName = name && String(name).trim() ? String(name).trim().slice(0, 120) : (existing?.name || null);
     const nextPhone = phone || existing?.phone || null;
     const nextLid = lid || existing?.lid || null;
+    const groupsJson = JSON.stringify([...groups]);
+    if (existing && existing.name === nextName && existing.phone === nextPhone && existing.lid === nextLid
+      && existing.groups_json === groupsJson) return this.getContact(jid);
     this.run(
       `INSERT OR REPLACE INTO cc_contacts(jid, phone, lid, name, last_seen_at, message_count, command_count, groups_json, updated_at)
        VALUES(?,?,?,?,?,?,?,?,?)`,
@@ -771,9 +775,14 @@ class ControlCenterDB {
     const errorCutoff = now - Number(settings.errorRetentionDays || 30) * 86_400_000;
     const perfCutoff = now - Number(settings.perfRetentionDays || 14) * 86_400_000;
     const dlCutoff = now - Number(settings.downloadRetentionDays || 30) * 86_400_000;
+    // Un problema que lleva un día sin repetirse se cierra solo; si vuelve a ocurrir, se reabre.
+    this.db.run("UPDATE cc_errors SET status='resolved', resolved_at=? WHERE status='open' AND last_seen_at < ?", [now, now - 86_400_000]);
     this.db.run("DELETE FROM cc_errors WHERE status='resolved' AND last_seen_at < ?", [errorCutoff]);
     this.db.run('DELETE FROM cc_perf_samples WHERE created_at < ?', [perfCutoff]);
     this.db.run('DELETE FROM cc_downloads WHERE created_at < ?', [dlCutoff]);
+    this.db.run("DELETE FROM cc_alerts WHERE status='resolved' AND created_at < ?", [now - 30 * 86_400_000]);
+    this.db.run('DELETE FROM cc_audit_log WHERE created_at < ?', [now - 365 * 86_400_000]);
+    this.db.run('DELETE FROM cc_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL', [now - 86_400_000]);
     const maxPerf = Math.max(100, Number(settings.maxPerfSamples) || 20000);
     this.db.run(
       'DELETE FROM cc_perf_samples WHERE id NOT IN (SELECT id FROM cc_perf_samples ORDER BY created_at DESC LIMIT ?)',
@@ -784,7 +793,8 @@ class ControlCenterDB {
       'DELETE FROM cc_errors WHERE id NOT IN (SELECT id FROM cc_errors ORDER BY last_seen_at DESC LIMIT ?)',
       [maxErr],
     );
-    this.flush();
+    this.db.run('VACUUM');
+    this.scheduleSave();
   }
 }
 

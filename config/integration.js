@@ -2,6 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const EventEmitter = require('events');
+const { INTEGRATION_FILE } = require('./paths');
 
 const DEFAULTS = Object.freeze({
   version: 1,
@@ -16,9 +18,10 @@ const DEFAULTS = Object.freeze({
     purga: true,
     connection: true,
     security: true,
-    activity: true,
+    activity: false,
     downloads: true,
   },
+  activityNotificationsConfigured: false,
   botAdmins: [],
   identity: { name: 'SHADOW', alterEgo: 'LA PURGA', ownerNumber: null },
   settings: {
@@ -55,6 +58,9 @@ function normalize(value) {
       ...DEFAULTS.notificationCategories,
       ...(value.notificationCategories || {}),
     },
+    activityNotificationsConfigured: typeof value.activityNotificationsConfigured === 'boolean'
+      ? value.activityNotificationsConfigured
+      : false,
     botAdmins: Array.isArray(value.botAdmins) ? [...new Set(value.botAdmins.map(String))] : [],
     identity: {
       name: typeof value.identity?.name === 'string' && value.identity.name.trim() ? value.identity.name.trim() : DEFAULTS.identity.name,
@@ -144,8 +150,9 @@ function normalize(value) {
   return result;
 }
 
-function createIntegrationStore(file = path.join(__dirname, 'integration.json')) {
+function createIntegrationStore(file = INTEGRATION_FILE) {
   let state = clone(DEFAULTS);
+  const events = new EventEmitter();
 
   function load() {
     try {
@@ -193,7 +200,7 @@ function createIntegrationStore(file = path.join(__dirname, 'integration.json'))
     return clone(state);
   }
 
-  function save(next) {
+  function save(next, meta = {}) {
     const validated = normalize(next);
     const directory = path.dirname(file);
     const temporary = `${file}.${process.pid}.tmp`;
@@ -206,6 +213,7 @@ function createIntegrationStore(file = path.join(__dirname, 'integration.json'))
       throw new Error(`No se pudo guardar ${file}: ${error.message}`, { cause: error });
     }
     state = validated;
+    events.emit('change', { config: clone(state), source: meta?.source || 'unknown', at: Date.now() });
     return clone(state);
   }
 
@@ -213,12 +221,13 @@ function createIntegrationStore(file = path.join(__dirname, 'integration.json'))
     load,
     get() { return clone(state); },
     validate(value) { return normalize(value); },
-    update(mutator) {
+    update(mutator, meta = {}) {
       const next = clone(state);
       mutator(next);
-      return save(next);
+      return save(next, meta);
     },
     save,
+    events,
     file,
   };
 }

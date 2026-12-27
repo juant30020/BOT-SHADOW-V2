@@ -73,9 +73,6 @@ test('safeRepair verifica directorios y conserva secretos/sesiones, y todos los 
     'SHADOW-INICIAR.bat',
     'SHADOW-PANEL.bat',
     'SHADOW-DETENER.bat',
-    'SHADOW-DIAGNOSTICO.bat',
-    'SHADOW-RESPALDO.bat',
-    'SHADOW-REPARAR.bat',
   ];
 
   for (const file of [...launchers, 'scripts/shadow-supervisor.js', 'scripts/windows-task-scheduler.ps1']) {

@@ -22,7 +22,7 @@ function message(id, chat = firstChat, time = Date.now()) {
   };
 }
 
-async function startBot(onCommand = noop) {
+async function startBot(onCommand = noop, { moderationRules = [], groupObserver = null } = {}) {
   const { makeEventBuffer, proto } = await import('@whiskeysockets/baileys');
   const startTime = Date.now();
   let now = startTime;
@@ -34,9 +34,9 @@ async function startBot(onCommand = noop) {
   const plugin = {
     command: '#s',
     aliases: ['#s+a'],
-    handler(msg, sock) {
+    handler(msg, sock, ...args) {
       handled.push(msg.key);
-      return onCommand(msg, sock);
+      return onCommand(msg, sock, ...args);
     },
   };
   const baileys = {
@@ -64,28 +64,23 @@ async function startBot(onCommand = noop) {
     './config/settings': { isChatAllowed: () => true, getSetting: () => false },
     './config/env': { loadEnv: noop },
     './config/owner': { OWNERS: [], isOwnerMessage: () => false },
-    './core/commandRegistry': {
-      commandRegistry: {
-        commands: new Map(),
-        clear() { this.commands.clear(); },
-        register(value) {
-          for (const token of [value.command, ...(value.aliases || [])]) this.commands.set(token.toLowerCase(), value);
-        },
-        resolve(token) { return this.commands.get(String(token || '').toLowerCase()) || null; },
-      },
-    },
+    './core/commandRegistry': (() => {
+      const { CommandRegistry, commandName } = require('../core/commandRegistry');
+      return { commandName, commandRegistry: new CommandRegistry({ get: () => ({ prefixes: ['#'], aliases: {} }) }) };
+    })(),
     './core/pluginCatalog': {
       loadPlugins(registry) {
         registry.clear();
         registry.register(plugin);
-        return { purgaPlugin: null, groupPlugin: null };
+        return { purgaPlugin: null, groupPlugin: groupObserver ? { observeMessage: groupObserver } : null };
       },
     },
     './core/accessControl': { canUseModule: () => true },
     './notifications/service': { notifications: { notify: noop, setSocket: noop } },
     './utils/baileys': { loadBaileys: async () => baileys },
     './utils/common': require('../utils/common'),
-    './utils/ffmpegQueue': { installFluentFfmpegQueue: noop },
+    './utils/ffmpegQueue': { installFluentFfmpegQueue: noop, ffmpegQueueState: () => ({ waiting: 0 }) },
+    './services/downloadService': { downloadService: { queue: { waiting: [] } } },
     './utils/groupCache': require('../utils/groupCache'),
     './utils/linkMedia': { findLink: () => false },
     './utils/logger': { info: noop, warn: noop, error: msg => errors.push(msg) },
@@ -97,12 +92,17 @@ async function startBot(onCommand = noop) {
     './utils/sendLimiter': require('../utils/sendLimiter'),
     './utils/soundSticker': { installSoundStickerSupport: noop, rememberSoundSticker: noop },
     './utils/tempCleaner': { startTempCleaner: noop },
-    './core/dialogService': { dialogService: { render: (_type, text) => text } },
+    './core/dialogService': { ...require('../core/dialogService'), dialogService: { render: (_type, text) => text } },
     './config/integration': {
       integrationStore: {
         get: () => ({ providers: { ai: 'groq', downloads: 'wakafy' } }),
       },
     },
+    './services/aiQuota': { aiQuota: { close: noop } },
+    './services/identity': { identity: { learnMessage: noop, learn: noop } },
+    './core/connectionState': require('../core/connectionState'),
+    './utils/crashGuard': { createCrashGuard: () => ({ install: noop }), EXIT: { STOP: 42, RESTART: 43 } },
+    './config/paths': { STATE_DIR: root, AUTH_DIR: root, QR_FILE: 'qr.txt', LOG_DIR: root, DATA_DIR: root, BACKUPS_DIR: root },
     './utils/instanceLock': {
       acquire: () => ({ release: noop }),
     },
@@ -111,6 +111,13 @@ async function startBot(onCommand = noop) {
     },
     './services/aiProvider': {
       runWithAiContext: (_ctx, fn) => fn(),
+    },
+    './services/groupDataStore': {
+      groupDataStore: {
+        syncGroup: async () => {},
+        recordMessage: async () => {},
+        activeModerationRules: async () => moderationRules,
+      },
     },
   };
   vm.runInNewContext(indexSource, {
@@ -125,6 +132,7 @@ async function startBot(onCommand = noop) {
     console: { log: noop },
     setTimeout(fn) { reconnect = fn; return 1; },
     clearTimeout: noop,
+    setInterval: () => ({}),
   }, { filename: 'index.js' });
   await idle();
   function checkConnection() {
@@ -218,6 +226,38 @@ test('dos chats pueden enviar comandos con el mismo identificador', async () => 
   const second = message('shared', otherChat);
   await bot.deliver('notify', first, second);
   assert.deepEqual(bot.handled, [first.key, second.key]);
+});
+
+test('cada comando recibe reacción de ejecución y confirmación', async () => {
+  const bot = await startBot();
+  const command = message('reactions');
+  await bot.deliver('notify', command);
+  assert.equal(command.__shadowReaction, '✅');
+});
+
+test('un usuario con #ban en el comando no llega al plugin', async () => {
+  const bot = await startBot(noop, { moderationRules: [{ scope: 's' }] });
+  const command = message('banned-command', 'group@g.us');
+  command.key.participant = 'member@s.whatsapp.net';
+  await bot.deliver('notify', command);
+  assert.deepEqual(bot.handled, []);
+});
+
+test('un mensaje interceptado por silencio no llega al dispatcher de comandos', async () => {
+  const bot = await startBot(noop, { groupObserver: async () => true });
+  const command = message('silenced-command', 'group@g.us');
+  command.key.participant = 'member@s.whatsapp.net';
+  await bot.deliver('notify', command);
+  assert.deepEqual(bot.handled, []);
+  assert.equal(bot.sent.some(item => item.content.text), false);
+});
+
+test('un comando que solo devuelve uso o error termina con reacción de fallo', async () => {
+  const bot = await startBot((_message, _sock, _reply) => _reply('Uso: #s imagen o video'));
+  const command = message('usage-error');
+  await bot.deliver('notify', command);
+  assert.equal(command.__shadowActionFailed, true);
+  assert.equal(command.__shadowReaction, '❌');
 });
 
 test('recupera una sola vez el video que el búfer entrega únicamente en el historial reciente', async () => {

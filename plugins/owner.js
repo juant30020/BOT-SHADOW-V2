@@ -1,16 +1,23 @@
 const logger = require('../utils/logger');
+
+let relinkHandler = null;
+
+function setRelinkHandler(handler) {
+  relinkHandler = typeof handler === 'function' ? handler : null;
+}
 const { integrationStore } = require('../config/integration');
 const { commandName } = require('../core/commandRegistry');
 const {
   getSetting, setSetting, allowGroup, removeGroup, STICKER_SECONDS, stickerSeconds,
 } = require('../config/settings');
+const { cachedGroupList } = require('../utils/groupCache');
 
 const OPTIONS = {
   '#grupos': {
     key: 'groups',
     name: 'grupos',
-    on: '*✅ Grupos activados*\n\nEl bot ya está habilitado en grupos.',
-    off: '*✅ Grupos desactivados*\n\nEl bot dejará de responder en grupos. Como dueño, puedes seguir utilizándolo.',
+    on: '*✅ Grupos activados*\n\nEl bot vuelve a responder en los grupos.',
+    off: '*✅ Grupos desactivados*\n\nEl bot dejará de responder en los grupos. Tú puedes seguir usándolo en todos.',
     states: ['Activo ✅', 'Inactivo ❌'],
     already: {
       on: '*ⓘ Sin cambios*\n\nEl bot ya estaba activado en grupos.',
@@ -20,8 +27,8 @@ const OPTIONS = {
   '#privado': {
     key: 'private',
     name: 'chats privados',
-    on: '*✅ Chats privados activados*\n\nEl bot ya está habilitado en chats privados.',
-    off: '*✅ Chats privados desactivados*\n\nEl bot dejará de responder en chats privados. Como dueño, puedes seguir utilizándolo.',
+    on: '*✅ Chats privados activados*\n\nCualquier persona puede escribirle al bot por privado.',
+    off: '*✅ Chats privados desactivados*\n\nEl bot dejará de responder por privado. Tú puedes seguir usándolo.',
     states: ['Activo ✅', 'Inactivo ❌'],
     already: {
       on: '*ⓘ Sin cambios*\n\nEl bot ya estaba activado en chats privados.',
@@ -30,10 +37,10 @@ const OPTIONS = {
   },
   '#limite': {
     key: 'rateLimit',
-    name: 'límites',
-    on: '*✅ Límites activados*\n\nLos límites de comandos están habilitados.',
-    off: '*✅ Límites desactivados*\n\nLos límites de comandos se han desactivado.\n\n'
-      + '*Protección del número:* se mantiene el límite de 10 comandos cada 10 s por persona.\n\n'
+    name: 'límites de uso',
+    on: '*✅ Límites activados*\n\nCada persona tendrá que esperar un poco entre comandos. Así el bot no se satura.',
+    off: '*✅ Límites desactivados*\n\nYa no hay espera entre comandos.\n\n'
+      + '*Protección del número:* se mantiene un máximo de 10 comandos cada 10 segundos por persona.\n\n'
       + '_Para volver a activarlos:_ `#limite on`',
     states: ['Activados ✅', 'Desactivados ❌'],
     already: {
@@ -43,9 +50,11 @@ const OPTIONS = {
   },
 };
 
-function optionStatus(cmd, opt, on) {
+function optionStatus(name, opt, on, prefix = '#') {
+  const cmd = `${prefix}${name}`;
   return [
     `*⚙️ Estado de ${opt.name}*`,
+    '',
     `› Estado: ${opt.states[on ? 0 : 1]}`,
     '',
     `› \`${cmd} on\` — Activar.`,
@@ -54,7 +63,7 @@ function optionStatus(cmd, opt, on) {
 }
 
 async function fetchGroups(sock) {
-  const all = Object.values(await sock.groupFetchAllParticipating());
+  const all = Object.values(await cachedGroupList(sock));
   return all
     .map((g) => ({ id: g.id, name: g.subject || 'Sin nombre' }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) || a.id.localeCompare(b.id));
@@ -62,14 +71,14 @@ async function fetchGroups(sock) {
 
 async function listGroups(sock, reply) {
   const groups = await fetchGroups(sock);
-  if (!groups.length) return reply('*ⓘ No hay grupos*\n\nEl bot no pertenece a ningún grupo.');
+  if (!groups.length) return reply('*ⓘ No hay grupos*\n\nEl bot no está en ningún grupo.');
   const allowed = getSetting('allowedGroups');
   const lines = groups.map((g, i) => `${i + 1}. ${g.name}${allowed.includes(g.id) ? ' ✅' : ''}`);
   let footer = allowed.length
     ? '_✅ = Grupo permitido._\n\n› `#permitir <número>` — Habilitar un grupo.\n› `#quitar <número>` — Quitar un grupo.'
     : '*Estado:* Todos los grupos habilitados.\n\nUsa `#permitir <número>` para limitar el acceso a los grupos que elijas.';
   if (getSetting('groups') === false) footer = '*Estado:* Ningún grupo habilitado.\n\nUsa `#grupos on` para activar el bot en grupos.';
-  return reply(['', '╭─「 *LISTA DE GRUPOS* 」', '╰─ _Administrar acceso_', '', ...lines, '', footer].join('\n'));
+  return reply([`*👥 Grupos del bot: ${groups.length}*`, '', ...lines, '', footer].join('\n'));
 }
 
 async function pickGroup(sock, reply, message, isGroup, arg, cmd) {
@@ -113,9 +122,7 @@ async function remove(sock, reply, message, isGroup, arg) {
 const MAX_PACK_TEXT = 60;
 
 const PACK_USAGE = [
-  '',
-  '╭─「 *PAQUETE DE STICKERS* 」',
-  '╰─ _Personalización predeterminada_',
+  '*✏️ Nombre y autor de los stickers*',
   '',
   '*Nombre y autor:*',
   '`#paquete "nombre" "autor"`',
@@ -127,7 +134,7 @@ const PACK_USAGE = [
   '*Sin autor:*',
   '`#paquete "Mis stickers"`',
   '',
-  '*Restablecer valores predeterminados:*',
+  '*Volver a los originales:*',
   '`#paquete reset`',
 ].join('\n');
 
@@ -177,21 +184,18 @@ function durationStatus() {
   const own = stickerSeconds(true);
   const forAll = getSetting('longForAll') === true;
   return [
+    '*⚙️ Duración de los stickers de video*',
     '',
-    '╭─「 *DURACIÓN DE STICKERS* 」',
-    '╰─ _Configuración de video_',
+    `› Propietario: hasta ${own} s.`,
+    `› Los demás: hasta ${stickerSeconds(false)} s.`,
     '',
-    '*Duración actual*',
-    `› Dueño: hasta ${own} s.`,
-    `› Usuarios: hasta ${stickerSeconds(false)} s.`,
-    '',
-    '*Comandos disponibles*',
-    `› \`#duracion <segundos>\` — Cambiar la duración del dueño (${STICKER_SECONDS.min} a ${STICKER_SECONDS.max} s).`,
+    '*Cambiarla*',
+    `› \`#duracion <segundos>\` — la tuya (de ${STICKER_SECONDS.min} a ${STICKER_SECONDS.max} s).`,
     forAll
-      ? `› \`#duracion todos off\` — Restablecer el límite de usuarios a ${STICKER_SECONDS.member} s.`
-      : `› \`#duracion todos on\` — Permitir a los usuarios crear stickers de hasta ${own} s.`,
+      ? `› \`#duracion todos off\` — los demás vuelven a ${STICKER_SECONDS.member} s.`
+      : `› \`#duracion todos on\` — los demás también podrán hasta ${own} s.`,
     '',
-    '_Los stickers más largos se generan con menor calidad para no superar 1 MB._',
+    '_Cuanto más largo es el sticker, menor es su calidad: WhatsApp no admite más de 1 MB._',
   ].join('\n');
 }
 
@@ -202,24 +206,24 @@ function setDuration(reply, arg, arg2) {
     const on = arg2 === 'on';
     if ((getSetting('longForAll') === true) === on) {
       return reply(on
-        ? `*ⓘ Sin cambios*\n\nLos usuarios ya podían crear stickers de hasta ${stickerSeconds(false)} s, igual que el dueño.`
-        : `*ⓘ Sin cambios*\n\nLos usuarios ya tenían un límite de ${stickerSeconds(false)} s.`);
+        ? `*ⓘ Sin cambios*\n\nLos demás ya podían crear stickers de hasta ${stickerSeconds(false)} s, igual que tú.`
+        : `*ⓘ Sin cambios*\n\nLos demás ya tenían un límite de ${stickerSeconds(false)} s.`);
     }
     setSetting('longForAll', on);
     return reply(on
-      ? `*✅ Duración extendida para usuarios*\n\nLos usuarios también podrán crear stickers de video de hasta *${stickerSeconds(false)} s*.\n\n_Para restablecer el límite a ${STICKER_SECONDS.member} s:_ \`#duracion todos off\``
-      : `*✅ Duración restablecida*\n\nLos stickers de video de los usuarios vuelven a tener una duración máxima de *${stickerSeconds(false)} s*.\n\n_Para compartir la duración del dueño:_ \`#duracion todos on\``);
+      ? `*✅ Duración ampliada para todos*\n\nLos demás también podrán crear stickers de video de hasta *${stickerSeconds(false)} s*.\n\n_Para restablecer el límite a ${STICKER_SECONDS.member} s:_ \`#duracion todos off\``
+      : `*✅ Duración restablecida*\n\nLos stickers de video de los demás vuelven a durar como máximo *${stickerSeconds(false)} s*.\n\n_Para darles tu misma duración:_ \`#duracion todos on\``);
   }
   const n = /^\d+s?$/.test(arg) ? parseInt(arg, 10) : NaN;
   if (!(n >= STICKER_SECONDS.min && n <= STICKER_SECONDS.max)) {
-    return reply(`*⚠️ Duración inválida*\n\nIntroduce un número entre ${STICKER_SECONDS.min} y ${STICKER_SECONDS.max} segundos.\n\n_Ejemplo:_ \`#duracion 20\``);
+    return reply(`*⚠️ Duración inválida*\n\nEscribe un número entre ${STICKER_SECONDS.min} y ${STICKER_SECONDS.max} segundos.\n\n_Ejemplo:_ \`#duracion 20\``);
   }
   setSetting('stickerSeconds', n);
   return reply([
     '*✅ Duración actualizada*',
     '',
-    `› Dueño: hasta ${n} s.`,
-    `› Usuarios: hasta ${stickerSeconds(false)} s.`,
+    `› Propietario: hasta ${n} s.`,
+    `› Los demás: hasta ${stickerSeconds(false)} s.`,
   ].join('\n'));
 }
 
@@ -232,7 +236,15 @@ const handler = async (message, sock, reply, isGroup, body) => {
   const arg2 = rawArg2?.toLowerCase();
   if (cmd === 'paquete') return setPack(reply, body);
   if (cmd === 'menu-owner') {
-    return require('./menu').handler(message, sock, reply, isGroup, '#menu', true);
+    return require('./menu').handler(message, sock, reply, isGroup, '#menu propietario', true);
+  }
+  if (cmd === 'revincular') {
+    if (!relinkHandler) return reply('*❌ No disponible todavía*\n\nEl bot aún está arrancando. Inténtalo de nuevo en unos segundos.');
+    if (arg !== 'confirmar') {
+      return reply('*⚠️ ¿Revincular WhatsApp?*\n\nEl bot *dejará de responder* hasta que escanees un código QR nuevo en el panel. Hazlo solo si tienes el panel a mano.\n\nAntes se guarda una copia de la sesión actual.\n\n› `#revincular confirmar` — continuar');
+    }
+    await reply('*🔐 Revinculando WhatsApp*\n\nDejo de responder ahora. Abre el panel, entra en *WhatsApp y conexiones* y escanea el código QR.');
+    return relinkHandler();
   }
   if (cmd === 'duracion' || cmd === 'duración') return setDuration(reply, arg, arg2);
   const groupCmd = { listagrupos: listGroups, permitir: permit, quitar: remove }[cmd];
@@ -241,7 +253,7 @@ const handler = async (message, sock, reply, isGroup, body) => {
       return await groupCmd(sock, reply, message, isGroup, arg);
     } catch (e) {
       logger.error(`Error en ${cmd}: ${e?.stack || e}`);
-      return reply('*❌ Error al consultar grupos*\n\nNo se pudo obtener la lista de grupos. Inténtalo de nuevo.');
+      return reply('*❌ No se pudo leer la lista de grupos*\n\nWhatsApp no respondió. Inténtalo de nuevo en un minuto.');
     }
   }
   const opt = OPTIONS[`#${cmd}`];
@@ -250,12 +262,13 @@ const handler = async (message, sock, reply, isGroup, body) => {
     setSetting(opt.key, arg === 'on');
     return reply(opt[arg]);
   }
-  return reply(optionStatus(cmd, opt, getSetting(opt.key) !== false));
+  return reply(optionStatus(cmd, opt, getSetting(opt.key) !== false, prefix));
 };
 
 module.exports = {
   command: '#grupos',
-  aliases: ['#privado', '#limite', '#listagrupos', '#permitir', '#quitar', '#paquete', '#duracion', '#duración', '#menu-owner'],
+  aliases: ['#privado', '#limite', '#listagrupos', '#permitir', '#quitar', '#paquete', '#duracion', '#duración', '#menu-owner', '#revincular'],
   ownerOnly: true,
   handler,
+  setRelinkHandler,
 };

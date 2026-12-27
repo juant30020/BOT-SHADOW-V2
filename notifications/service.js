@@ -4,31 +4,49 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { integrationStore } = require('../config/integration');
+const { OWNERS } = require('../config/owner');
+const { NOTIFICATIONS_FILE } = require('../config/paths');
+const { groupDataStore } = require('../services/groupDataStore');
+const { categoryLabel } = require('../core/dialogService');
+const { commandRegistry } = require('../core/commandRegistry');
+const { groupLabel } = require('../utils/groupCache');
 const logger = require('../utils/logger');
 
 const CATEGORIES = ['errors', 'purga', 'connection', 'security', 'activity', 'downloads'];
+const CATEGORY_ICONS = { errors: '❌', connection: '📶', security: '🛡️', activity: '📋', downloads: '⬇️', purga: '🌑' };
+const count = (total, name) => `${total} ${name}${Number(total) === 1 ? '' : 's'}`;
 const MAX_HISTORY = 100;
 const MAX_TEXT = 3000;
 const MAX_QUEUE = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+const ADMIN_TIPS = [
+  'Consejo: `#admin estado` resume denuncias, silencios y bloqueos.',
+  'Consejo: revisa las denuncias con `#admin denuncias` y ciérralas con `#admin resolver`.',
+  'Consejo: `#comandos-admin` muestra todo lo que puedes hacer desde este grupo.',
+];
 
-function redact(text) {
+function redact(text, max = MAX_TEXT) {
   return String(text || '')
     .replace(/\b((?:set-)?cookie\s*[:=])[^\r\n]*/gi, '$1[redacted]')
     .replace(/((?:api[\s_-]?key|access[_-]?token|key|token|password|authorization|secret)\s*[:=]\s*)(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[redacted]')
     .replace(/([?&](?:api[_-]?key|key|access[_-]?token|token|password|signature|auth|cookie|secret)=)[^&\s]+/gi, '$1[redacted]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
-    .slice(0, MAX_TEXT);
+    .slice(0, max);
 }
 
 function createNotificationCenter({
-  file = path.join(__dirname, '..', 'data', 'notifications.json'),
+  file = NOTIFICATIONS_FILE,
   clock = Date.now,
   store = integrationStore,
+  dataStore = groupDataStore,
 } = {}) {
-  let state = { queue: [], history: [], lastSentAt: 0 };
+  let state = { queue: [], history: [], lastSentAt: 0, lastAdminDigestAt: 0, lastAdminWeeklyAt: 0 };
   let socket = null;
   let draining = null;
   let timer = null;
+  let adminDigestTimer = null;
+  let adminDigestRun = null;
 
   function persist() {
     const temporary = `${file}.${process.pid}.tmp`;
@@ -48,7 +66,13 @@ function createNotificationCenter({
       if (!loaded || !Array.isArray(loaded.queue) || !Array.isArray(loaded.history)) {
         throw new TypeError('Formato de cola de notificaciones inválido.');
       }
-      state = { queue: loaded.queue, history: loaded.history.slice(-MAX_HISTORY), lastSentAt: Number(loaded.lastSentAt) || 0 };
+      state = {
+        queue: loaded.queue,
+        history: loaded.history.slice(-MAX_HISTORY),
+        lastSentAt: Number(loaded.lastSentAt) || 0,
+        lastAdminDigestAt: Number(loaded.lastAdminDigestAt) || 0,
+        lastAdminWeeklyAt: Number(loaded.lastAdminWeeklyAt) || 0,
+      };
     } catch (error) {
       if (error.code === 'ENOENT') return;
       throw new Error(`No se pudo cargar la cola de notificaciones: ${error.message}`, { cause: error });
@@ -77,15 +101,86 @@ function createNotificationCenter({
     timer.unref?.();
   }
 
+  function scheduleAdminDigest(delay) {
+    if (adminDigestTimer) clearTimeout(adminDigestTimer);
+    adminDigestTimer = null;
+    const config = store.get();
+    if (!socket || !config.groups.admin || !config.notificationCategories.activity) return;
+    adminDigestTimer = setTimeout(() => {
+      adminDigestTimer = null;
+      runAdminDigest().catch(error => {
+        logger.error(`[notifications] No se pudo enviar el resumen administrativo: ${error.message}`);
+        scheduleAdminDigest(60 * 60 * 1000);
+      });
+    }, Math.max(0, delay));
+    adminDigestTimer.unref?.();
+  }
+
+  async function runAdminDigest() {
+    if (adminDigestRun) return adminDigestRun;
+    if (!socket || !store.get().groups.admin) return;
+    adminDigestRun = (async () => {
+      const config = store.get();
+      const now = clock();
+      if (!config.notificationCategories.activity) return;
+      if (!state.lastAdminDigestAt) state.lastAdminDigestAt = now;
+      if (!state.lastAdminWeeklyAt) state.lastAdminWeeklyAt = now;
+      const dailyDue = now - state.lastAdminDigestAt >= DAY_MS;
+      const weeklyDue = now - state.lastAdminWeeklyAt >= WEEK_MS;
+      if (!dailyDue && !weeklyDue) {
+        persist();
+        scheduleAdminDigest(Math.min(
+          DAY_MS - (now - state.lastAdminDigestAt),
+          WEEK_MS - (now - state.lastAdminWeeklyAt),
+        ));
+        return;
+      }
+
+      const primary = config.groups.primary;
+      const daily = primary ? await dataStore.moderationSummary(primary, now - DAY_MS) : null;
+      const weekly = weeklyDue && primary ? await dataStore.moderationSummary(primary, now - WEEK_MS) : null;
+      const tip = ADMIN_TIPS[Math.floor(now / DAY_MS) % ADMIN_TIPS.length];
+      const lines = [
+        '*📋 Resumen de moderación*',
+        '',
+        `Grupo principal: ${await groupLabel(primary, socket)}`,
+        daily
+          ? [
+            '',
+            `*Últimas 24 h: ${count(daily.recentReports, 'denuncia')}, ${count(daily.recentWarnings, 'advertencia')}*`,
+            `› Denuncias pendientes: ${daily.openReports}`,
+            `› Personas en silencio: ${daily.activeSilences}`,
+            `› Bloqueos de comandos: ${daily.activeBans}`,
+          ].join('\n')
+          : 'Vincula un grupo principal con `#grupo vincular principal` para ver aquí sus datos.',
+      ];
+      if (weekly) {
+        lines.push(
+          '',
+          `Últimos 7 días: ${count(weekly.recentReports, 'denuncia')} y ${count(weekly.recentWarnings, 'advertencia')}.`,
+        );
+      }
+      lines.push('', tip);
+      await socket.sendMessage(config.groups.admin, { text: commandRegistry.localize(lines.join('\n')) });
+      if (dailyDue) state.lastAdminDigestAt = now;
+      if (weeklyDue) state.lastAdminWeeklyAt = now;
+      persist();
+      scheduleAdminDigest(Math.min(DAY_MS, WEEK_MS - (now - state.lastAdminWeeklyAt)));
+    })();
+    try { await adminDigestRun; } finally { adminDigestRun = null; }
+  }
+
   async function drain() {
     if (draining) return draining;
     if (!socket) return;
     draining = (async () => {
       while (socket && state.queue.length) {
         const config = store.get();
-        const target = config.groups.admin;
-        if (!target) return;
         const item = state.queue[0];
+        const ownerNumber = String(config.identity?.ownerNumber || OWNERS[0] || '').replace(/\D/g, '');
+        const target = item.category === 'errors'
+          ? ownerNumber ? `${ownerNumber}@s.whatsapp.net` : null
+          : config.groups.admin;
         const sendWait = Math.max(0, state.lastSentAt + 1000 - clock());
         if (sendWait) {
           schedule(sendWait);
@@ -101,9 +196,17 @@ function createNotificationCenter({
           persist();
           continue;
         }
+        if (!target) {
+          if (item.category !== 'errors') return;
+          state.queue.shift();
+          remember(item, 'failed-no-owner');
+          persist();
+          logger.error('[notifications] No se pudo entregar un error: configura el número del owner.');
+          continue;
+        }
         try {
           await socket.sendMessage(target, {
-            text: `[BOT-SHADOW / ${item.category.toUpperCase()}]${item.count > 1 ? ` (${item.count} eventos)` : ''}\n${item.text}`,
+            text: `*${CATEGORY_ICONS[item.category] || '🔔'} SHADOW · ${categoryLabel(item.category)}*${item.count > 1 ? ` (${item.count} veces)` : ''}\n\n${commandRegistry.localize(item.text)}`,
           });
           if (state.queue[0]?.id === item.id) state.queue.shift();
           state.lastSentAt = clock();
@@ -166,16 +269,73 @@ function createNotificationCenter({
     },
     setSocket(sock) {
       socket = sock || null;
-      if (socket) schedule();
+      if (socket) {
+        let config = store.get();
+        if (config.groups.admin && !config.activityNotificationsConfigured) {
+          config = store.update(next => {
+            next.notificationCategories.activity = false;
+            next.activityNotificationsConfigured = true;
+          });
+        }
+        schedule();
+        if (config.groups.admin && config.notificationCategories.activity) {
+          const now = clock();
+          if (!state.lastAdminDigestAt) state.lastAdminDigestAt = now;
+          if (!state.lastAdminWeeklyAt) state.lastAdminWeeklyAt = now;
+          persist();
+          scheduleAdminDigest(Math.min(
+            DAY_MS - (now - state.lastAdminDigestAt),
+            WEEK_MS - (now - state.lastAdminWeeklyAt),
+          ));
+        } else if (adminDigestTimer) {
+          clearTimeout(adminDigestTimer);
+          adminDigestTimer = null;
+        }
+      } else if (adminDigestTimer) {
+        clearTimeout(adminDigestTimer);
+        adminDigestTimer = null;
+      }
     },
     async flush() { await drain(); },
+    async flushAdminDigest() {
+      if (adminDigestTimer) {
+        clearTimeout(adminDigestTimer);
+        adminDigestTimer = null;
+      }
+      await runAdminDigest();
+    },
     setCategory(category, enabled) {
       if (!CATEGORIES.includes(category) || typeof enabled !== 'boolean') throw new TypeError('Categoría o estado inválido.');
-      store.update(config => { config.notificationCategories[category] = enabled; });
+      store.update(config => {
+        config.notificationCategories[category] = enabled;
+        if (category === 'activity') config.activityNotificationsConfigured = true;
+      });
       schedule();
+      if (category === 'activity') {
+        if (enabled) {
+          const now = clock();
+          if (!state.lastAdminDigestAt) state.lastAdminDigestAt = now;
+          if (!state.lastAdminWeeklyAt) state.lastAdminWeeklyAt = now;
+          persist();
+          scheduleAdminDigest(Math.min(
+            DAY_MS - (now - state.lastAdminDigestAt),
+            WEEK_MS - (now - state.lastAdminWeeklyAt),
+          ));
+        }
+        else if (adminDigestTimer) {
+          clearTimeout(adminDigestTimer);
+          adminDigestTimer = null;
+        }
+      }
     },
     status() {
-      return { queued: state.queue.length, history: state.history.length, categories: { ...store.get().notificationCategories } };
+      return {
+        queued: state.queue.length,
+        history: state.history.length,
+        categories: { ...store.get().notificationCategories },
+        lastAdminDigestAt: state.lastAdminDigestAt,
+        lastAdminWeeklyAt: state.lastAdminWeeklyAt,
+      };
     },
     history() { return state.history.map(item => ({ ...item })); },
   };

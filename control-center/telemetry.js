@@ -31,6 +31,20 @@ function summarizeSamples(samples) {
   };
 }
 
+function readCpuTotals(cpus = os.cpus()) {
+  if (!Array.isArray(cpus) || !cpus.length) return { total: 0, idle: 0, cores: 0 };
+  return cpus.reduce((acc, cpu) => {
+    const times = cpu?.times || {};
+    const idle = Number(times.idle) || 0;
+    const total = ['user', 'nice', 'sys', 'idle', 'irq']
+      .reduce((sum, key) => sum + (Number(times[key]) || 0), 0);
+    acc.total += total;
+    acc.idle += idle;
+    acc.cores++;
+    return acc;
+  }, { total: 0, idle: 0, cores: 0 });
+}
+
 function readDiskStats(targetDir = path.resolve(__dirname, '..')) {
   try {
     if (typeof fs.statfsSync === 'function') {
@@ -51,14 +65,25 @@ function readDiskStats(targetDir = path.resolve(__dirname, '..')) {
   return { available: false, totalBytes: 0, freeBytes: 0, usedBytes: 0, usedPercent: 0 };
 }
 
+const LOOP_WINDOW_MS = 60_000;
+const DISK_TTL_MS = 30_000;
+const HISTORY_STEP_MS = 10_000;
+const HISTORY_POINTS = 360;
+
 function createTelemetryService(db, { now = () => Date.now(), rootDir = path.resolve(__dirname, '..') } = {}) {
   const startedAt = now();
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   let prevCpu = process.cpuUsage();
   let prevCpuAt = Date.now();
+  let prevSystemCpu = readCpuTotals();
   let prevElu = performance.eventLoopUtilization();
   let timer = null;
   let lastSnapshot = null;
+  let diskCache = null;
+  let loopWindowAt = Date.now();
+  let latencyCheckedAt = 0;
+  let commandP95 = 0;
+  const history = [];
 
   const counters = {
     totalMessages: 0,
@@ -70,7 +95,7 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
     errTimestamps: [],
   };
   const recentActivity = [];
-  const alertCooldowns = new Map();
+  const alertState = new Map();
   const listeners = new Set();
 
   function pruneWindow(arr, cutoff) {
@@ -132,8 +157,15 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
     const cpuDelta = process.cpuUsage(prevCpu);
     prevCpu = process.cpuUsage();
     prevCpuAt = wallNow;
-    const cpuCores = Math.max(1, os.cpus()?.length || 1);
-    const cpuPercent = Number(Math.min(100, (((cpuDelta.user + cpuDelta.system) / 1000) / (elapsedMs * cpuCores)) * 100).toFixed(1));
+    const cpuNow = readCpuTotals(os.cpus());
+    const totalDelta = Math.max(0, cpuNow.total - prevSystemCpu.total);
+    const idleDelta = Math.max(0, cpuNow.idle - prevSystemCpu.idle);
+    prevSystemCpu = cpuNow;
+    const cpuCores = Math.max(1, cpuNow.cores || 1);
+    const processPercent = Number(Math.min(100, (((cpuDelta.user + cpuDelta.system) / 1000) / (elapsedMs * cpuCores)) * 100).toFixed(1));
+    const systemPercent = totalDelta > 0
+      ? Number(Math.max(0, Math.min(100, ((totalDelta - idleDelta) / totalDelta) * 100)).toFixed(1))
+      : 0;
 
     const elu = performance.eventLoopUtilization(prevElu);
     prevElu = performance.eventLoopUtilization();
@@ -141,7 +173,9 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMem = Math.max(0, totalMem - freeMem);
-    const disk = readDiskStats(rootDir);
+    // Consultar el disco USB cada segundo era trabajo inútil: el espacio libre cambia despacio.
+    if (!diskCache || wallNow - diskCache.at > DISK_TTL_MS) diskCache = { at: wallNow, value: readDiskStats(rootDir) };
+    const disk = diskCache.value;
 
     const snapshot = {
       at: ts,
@@ -151,7 +185,8 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
       arch: process.arch,
       cpu: {
         cores: cpuCores,
-        processPercent: cpuPercent,
+        systemPercent,
+        processPercent,
       },
       memory: {
         rssBytes: mem.rss,
@@ -183,6 +218,16 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
       whatsappConnected,
     };
 
+    // Sin reiniciarlo, el histograma mezclaba el arranque con el momento actual.
+    if (wallNow - loopWindowAt > LOOP_WINDOW_MS) { loopDelay.reset(); loopWindowAt = wallNow; }
+    if (!history.length || ts - history.at(-1).at >= HISTORY_STEP_MS) {
+      history.push({
+        at: ts, cpu: systemPercent, process: processPercent, ram: snapshot.memory.systemUsedPercent,
+        rss: mem.rss, lag: snapshot.eventLoop.lagP95Ms, messages: snapshot.rates.messagesPerMin,
+        commands: snapshot.rates.commandsPerMin, errors: snapshot.rates.errorsPerMin, queue: queuePending,
+      });
+      if (history.length > HISTORY_POINTS) history.shift();
+    }
     lastSnapshot = snapshot;
     evaluateAlerts(snapshot);
     for (const fn of listeners) {
@@ -191,28 +236,35 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
     return snapshot;
   }
 
-  function triggerAlert(rule, severity, message, value, threshold) {
-    const ts = now();
-    const lastAt = alertCooldowns.get(rule) || 0;
-    if (ts - lastAt < 5 * 60_000) return null;
-    alertCooldowns.set(rule, ts);
-    return db.recordAlert({ rule, severity, message, value, threshold });
+  // Una alerta por regla: se abre al superar el umbral y se cierra sola cuando la causa desaparece.
+  function checkAlert(rule, value, threshold, message) {
+    const firing = Boolean(threshold) && value >= threshold;
+    const known = alertState.get(rule);
+    if (firing) {
+      if (known !== true) {
+        db.resolveAlerts?.(rule);
+        db.recordAlert({ rule, severity: 'warning', message, value, threshold });
+        alertState.set(rule, true);
+      }
+    } else if (known !== false && (known === undefined || !threshold || value < threshold * 0.9)) {
+      db.resolveAlerts?.(rule);
+      alertState.set(rule, false);
+    }
   }
 
   function evaluateAlerts(snapshot) {
-    const thresholds = db.getSetting('alerts') || {};
-    if (thresholds.cpuPercent && snapshot.cpu.processPercent >= thresholds.cpuPercent) {
-      triggerAlert('high_cpu', 'warning', `Uso de CPU elevado (${snapshot.cpu.processPercent}%).`, snapshot.cpu.processPercent, thresholds.cpuPercent);
+    const limits = db.getSetting('alerts') || {};
+    const ts = now();
+    if (limits.p95LatencyMs && ts - latencyCheckedAt > 60_000) {
+      latencyCheckedAt = ts;
+      const recent = db.queryPerfSamples({ kind: 'command', since: ts - 15 * 60_000, limit: 500 });
+      commandP95 = recent.length >= 10 ? summarizeSamples(recent).p95Ms : 0;
     }
-    if (thresholds.ramPercent && snapshot.memory.systemUsedPercent >= thresholds.ramPercent) {
-      triggerAlert('high_ram', 'warning', `Uso de RAM del sistema elevado (${snapshot.memory.systemUsedPercent}%).`, snapshot.memory.systemUsedPercent, thresholds.ramPercent);
-    }
-    if (thresholds.eventLoopLagMs && snapshot.eventLoop.lagP95Ms >= thresholds.eventLoopLagMs) {
-      triggerAlert('event_loop_lag', 'warning', `Event Loop Lag p95 elevado (${snapshot.eventLoop.lagP95Ms} ms).`, snapshot.eventLoop.lagP95Ms, thresholds.eventLoopLagMs);
-    }
-    if (thresholds.queueBacklog && snapshot.queuePending >= thresholds.queueBacklog) {
-      triggerAlert('queue_backlog', 'warning', `Cola de operaciones acumulada (${snapshot.queuePending} pendientes).`, snapshot.queuePending, thresholds.queueBacklog);
-    }
+    checkAlert('high_cpu', snapshot.cpu.processPercent, limits.cpuPercent, `SHADOW usa mucho procesador (${snapshot.cpu.processPercent}%).`);
+    checkAlert('high_ram', snapshot.memory.systemUsedPercent, limits.ramPercent, `Memoria del equipo casi llena (${snapshot.memory.systemUsedPercent}%).`);
+    checkAlert('event_loop_lag', snapshot.eventLoop.lagP95Ms, limits.eventLoopLagMs, `SHADOW tarda en atender (${snapshot.eventLoop.lagP95Ms} ms de espera interna).`);
+    checkAlert('queue_backlog', snapshot.queuePending, limits.queueBacklog, `Hay ${snapshot.queuePending} operaciones en espera.`);
+    checkAlert('slow_commands', commandP95, limits.p95LatencyMs, `Los comandos están lentos (p95 ${Math.round(commandP95)} ms).`);
   }
 
   function queryMetrics(filters = {}) {
@@ -255,6 +307,7 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
     systemSnapshot,
     queryMetrics,
     getLastSnapshot: () => lastSnapshot || systemSnapshot(),
+    getHistory: () => history.slice(),
     getRecentActivity: (limit = 30) => recentActivity.slice(0, limit),
     onSnapshot(fn) {
       listeners.add(fn);
@@ -263,4 +316,4 @@ function createTelemetryService(db, { now = () => Date.now(), rootDir = path.res
   };
 }
 
-module.exports = { createTelemetryService, summarizeSamples, readDiskStats };
+module.exports = { createTelemetryService, summarizeSamples, readCpuTotals, readDiskStats };

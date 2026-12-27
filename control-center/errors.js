@@ -3,10 +3,16 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile } = require('child_process');
 const { redactSensitive, redactText } = require('./security');
 const { integrationStore } = require('../config/integration');
 const { resolveFfmpegPath } = require('../utils/ffmpegBin');
+const { LOG_DIR, AUTH_DIR } = require('../config/paths');
+const { persistenceStats } = require('../utils/persistence');
+const { pluginHealth } = require('../core/pluginCatalog');
+const { aiHealth } = require('../services/aiProvider');
+
+const FFMPEG_TTL_MS = 10 * 60_000;
 
 function normalizeForFingerprint(text) {
   return String(text || '')
@@ -17,8 +23,18 @@ function normalizeForFingerprint(text) {
     .slice(0, 250);
 }
 
-function createErrorCenter(db, { telemetry = null, env = process.env, store = integrationStore, rootDir = path.resolve(__dirname, '..') } = {}) {
+function createErrorCenter(db, { telemetry = null, env = process.env, store = integrationStore, rootDir = null } = {}) {
   const listeners = new Set();
+  const logDir = rootDir ? path.join(rootDir, 'logs') : LOG_DIR;
+  const authDir = rootDir ? path.join(rootDir, 'baileys_auth_info') : AUTH_DIR;
+  const ffmpeg = { ok: true, at: 0 };
+
+  // En segundo plano y con memoria: antes cada visita al panel detenía el bot para probar FFmpeg.
+  function probeFfmpeg() {
+    if (Date.now() - ffmpeg.at < FFMPEG_TTL_MS) return;
+    ffmpeg.at = Date.now();
+    execFile(resolveFfmpegPath(env), ['-version'], { timeout: 8000, windowsHide: true }, error => { ffmpeg.ok = !error; });
+  }
 
   function capture({
     level = 'error',
@@ -65,7 +81,7 @@ function createErrorCenter(db, { telemetry = null, env = process.env, store = in
           severity: 'warning',
           code: 'missing_groq_key',
           title: 'GROQ_API_KEY no configurada',
-          suggestion: 'Configura GROQ_API_KEY desde la sección Descargas e IA o mediante shadow.cmd set GROQ_API_KEY.',
+          suggestion: 'Configura GROQ_API_KEY desde la sección Proveedores y modelos o mediante node scripts/shadow-cli.js set GROQ_API_KEY.',
         });
       }
       if (!String(env.GROQ_MODEL || '').trim()) {
@@ -77,23 +93,43 @@ function createErrorCenter(db, { telemetry = null, env = process.env, store = in
         });
       }
     }
-    if (!fs.existsSync(path.join(rootDir, 'baileys_auth_info', 'creds.json'))) {
+    if (!fs.existsSync(path.join(authDir, 'creds.json'))) {
       findings.push({
         severity: 'warning',
         code: 'missing_whatsapp_creds',
         title: 'Credenciales de WhatsApp ausentes',
-        suggestion: 'Vincula el dispositivo desde la consola de arranque de SHADOW.',
+        suggestion: 'Abre WhatsApp y conexiones y escanea el código QR.',
       });
     } else if (!whatsappConnected) {
       findings.push({
         severity: 'info',
         code: 'whatsapp_disconnected',
         title: 'WhatsApp no está conectado en este momento',
-        suggestion: 'Revisa el estado de reconexión o los eventos de conexión en Logs y Errores.',
+        suggestion: 'Revisa el estado de reconexión o los eventos en Logs.',
       });
     }
-    const ffmpegRes = spawnSync(resolveFfmpegPath(env), ['-version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    if (ffmpegRes.error || ffmpegRes.status !== 0) {
+    for (const item of pluginHealth().filter(plugin => !plugin.ok)) {
+      findings.push({
+        severity: 'error', code: 'module_failed', title: `El módulo ${item.name} no se pudo cargar`,
+        suggestion: `${redactText(item.error || 'Error desconocido')}. Los demás módulos siguen funcionando.`,
+      });
+    }
+    const saving = persistenceStats();
+    if (saving.failing) {
+      findings.push({
+        severity: 'error', code: 'storage_failing', title: 'No se pueden guardar datos en el disco',
+        suggestion: `${redactText(saving.lastError || '')} Los cambios siguen en memoria: revisa la unidad antes de cerrar SHADOW.`,
+      });
+    }
+    for (const item of aiHealth().filter(entry => entry.pausedUntil)) {
+      const reasons = { auth: 'la clave no es válida', forbidden: 'la cuenta no tiene permiso', model: 'el modelo ya no está disponible', quota: 'se agotó la cuota', rate: 'se alcanzó el límite por minuto' };
+      findings.push({
+        severity: 'warning', code: 'ai_paused', title: `IA en pausa: ${item.provider} · ${item.model || 'modelo predeterminado'}`,
+        suggestion: `Motivo: ${reasons[item.kind] || 'fallos repetidos'}. Revisa Proveedores y modelos.`,
+      });
+    }
+    probeFfmpeg();
+    if (!ffmpeg.ok) {
       findings.push({
         severity: 'error',
         code: 'missing_ffmpeg',
@@ -115,17 +151,18 @@ function createErrorCenter(db, { telemetry = null, env = process.env, store = in
         severity: 'warning',
         code: 'high_event_loop_lag',
         title: `Event Loop Lag p95 elevado (${snap.eventLoop.lagP95Ms} ms)`,
-        suggestion: 'Revisa procesos multimedia concurrentes o descargas activas en la sección Rendimiento.',
+        suggestion: 'Revisa procesos multimedia concurrentes o descargas activas en Rendimiento.',
       });
     }
     const openErrors = db.listErrors({ status: 'open', limit: 20 }).items;
-    const repeated = openErrors.filter(err => err.count >= 5);
+    const repeatLimit = Number(db.getSetting?.('alerts')?.repeatedErrorCount) || 5;
+    const repeated = openErrors.filter(err => err.level === 'error' && err.count >= repeatLimit);
     if (repeated.length) {
       findings.push({
         severity: 'error',
         code: 'repeated_open_errors',
         title: `${repeated.length} error(es) abierto(s) con alta repetición`,
-        suggestion: 'Revisa los detalles y el stack trace en el Centro de Errores para corregir la causa raíz.',
+        suggestion: 'Revisa los detalles y el stack trace en Logs para corregir la causa raíz.',
       });
     }
     return findings;
@@ -133,10 +170,10 @@ function createErrorCenter(db, { telemetry = null, env = process.env, store = in
 
   function readRecentLogs({ file = 'combined', level = '', search = '', limit = 120 } = {}) {
     const filename = file === 'error' ? 'error.log' : 'combined.log';
-    const fullPath = path.join(rootDir, 'logs', filename);
+    const fullPath = path.join(logDir, filename);
     if (!fs.existsSync(fullPath)) return { file: filename, items: [] };
     const stat = fs.statSync(fullPath);
-    const maxRead = 256 * 1024;
+    const maxRead = 1024 * 1024;
     const start = Math.max(0, stat.size - maxRead);
     const fd = fs.openSync(fullPath, 'r');
     let text = '';

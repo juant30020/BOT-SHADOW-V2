@@ -2,8 +2,10 @@
 
 const { commandName } = require('../core/commandRegistry');
 const { integrationStore } = require('../config/integration');
-const { DownloadError, downloadService } = require('../services/downloadService');
+const { downloadErrorText, downloadService, PLATFORM_LABELS } = require('../services/downloadService');
+const { dialog } = require('../core/dialogService');
 const { notifications } = require('../notifications/service');
+const { sendReaction } = require('../utils/common');
 
 const downloadObservers = new Set();
 
@@ -33,35 +35,44 @@ const ALIASES = {
   twitter: [],
 };
 
+const platformOf = command => (['play', 'ytmp3', 'ytmp4'].includes(command) ? 'youtube' : command);
+
 async function handler(message, sock, reply, isGroup, body) {
   const token = body.trim().split(/\s+/, 1)[0];
   const command = commandName(token);
   const input = body.trim().slice(token.length).trim();
   if (!input) {
     const prefix = message?.effectivePrefix || integrationStore.get().prefixes[0];
-    return reply(command === 'play' || command.startsWith('ytmp')
-      ? `Uso: \`${prefix}play nombre de canción\`, \`${prefix}ytmp3 enlace|búsqueda\` o \`${prefix}ytmp4 enlace|búsqueda\`.`
-      : `Uso: \`${prefix}${command} enlace\`.`);
+    const forms = {
+      play: [['play nombre de la canción', 'envía el audio']],
+      ytmp3: [['ytmp3 enlace de YouTube', 'envía el audio'], ['ytmp3 nombre de la canción', 'la busca y envía el audio']],
+      ytmp4: [['ytmp4 enlace de YouTube', 'envía el video'], ['ytmp4 nombre del video', 'lo busca y envía el video']],
+    }[command] || [[`${command} enlace`]];
+    return reply(dialog.usage(`Descargar de ${PLATFORM_LABELS[platformOf(command)]}`, forms.map(([form, detail]) => [prefix + form, detail]),
+      forms.length === 1 && command !== 'play' ? 'En la app, toca *Compartir* y luego *Copiar enlace*.' : null));
   }
   const startedAt = Date.now();
   const chatId = message?.key?.remoteJid || null;
   const senderId = message?.key?.participant || chatId || null;
-  const platformMap = { play: 'youtube', ytmp3: 'youtube', ytmp4: 'youtube' };
-  const platform = platformMap[command] || command;
+  const platform = platformOf(command);
+  const operationId = `download:${chatId || 'unknown'}:${message?.key?.id || Date.now()}`;
+  const publish = data => emitDownloadEvent({
+    operationId,
+    kind: 'download',
+    chatId,
+    senderId,
+    platform,
+    command,
+    queryOrUrl: input,
+    ...data,
+  });
+  publish({ status: 'running', progress: 5, stage: 'Preparando descarga' });
   try {
-    const files = await downloadService.download(command, input);
-    const totalBytes = files.reduce((sum, f) => sum + (f.buffer?.length || 0), 0);
-    emitDownloadEvent({
-      chatId,
-      senderId,
-      platform,
-      command,
-      queryOrUrl: input,
-      title: files[0]?.title || null,
-      sizeBytes: totalBytes,
-      status: 'ok',
-      latencyMs: Date.now() - startedAt,
+    const files = await downloadService.download(command, input, {
+      onProgress: progress => publish({ status: 'running', ...progress }),
     });
+    const totalBytes = files.reduce((sum, f) => sum + (f.buffer?.length || 0), 0);
+    publish({ title: files[0]?.title || null, sizeBytes: totalBytes, status: 'running', progress: 98, stage: 'Enviando resultado' });
     for (const file of files) {
       if (file.type === 'audio') {
         await sock.sendMessage(message.key.remoteJid, {
@@ -84,22 +95,21 @@ async function handler(message, sock, reply, isGroup, body) {
         }, { quoted: message });
       }
     }
-    if (files.failedCount) await reply(`Se omitieron ${files.failedCount} archivo(s) no disponibles.`);
-    if (files.length > 1) await reply(`Se enviaron ${files.length} archivos compatibles.`);
+    publish({ title: files[0]?.title || null, sizeBytes: totalBytes, status: 'ok', progress: 100, stage: 'Resultado enviado', latencyMs: Date.now() - startedAt });
+    if (files.failedCount) {
+      await reply(dialog.info(`Envié ${files.length} de ${files.length + files.failedCount}`, files.failedCount === 1 ? 'Un archivo no estaba disponible.' : `${files.failedCount} archivos no estaban disponibles.`));
+    }
   } catch (error) {
-    const messageText = error instanceof DownloadError ? error.userMsg : 'La descarga falló por un error inesperado.';
-    emitDownloadEvent({
-      chatId,
-      senderId,
-      platform,
-      command,
-      queryOrUrl: input,
+    await sendReaction(sock, message, '❌');
+    publish({
       status: 'error',
+      progress: 100,
+      stage: 'Falló',
       errorMessage: error.message,
       latencyMs: Date.now() - startedAt,
     });
-    notifications.notify('downloads', `Fallo en ${command}: ${error.message}`, { key: `download:${command}:${error.status || error.name}` });
-    return reply(`No se pudo descargar: ${messageText}`);
+    notifications.notify('downloads', `Falló una descarga con #${command}: ${error.message}`, { key: `download:${command}:${error.status || error.name}` });
+    return reply(dialog.error('No se pudo descargar', downloadErrorText(error)));
   }
 }
 

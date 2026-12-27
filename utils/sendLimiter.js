@@ -92,4 +92,8 @@ function installSendLimiter(sock, withConnectedSocket = run => run(sock)) {
   return sock;
 }
 
-module.exports = { installSendLimiter };
+function sendQueueDepth() {
+  return lanes.sticker.queue.length + lanes.general.queue.length;
+}
+
+module.exports = { installSendLimiter, sendQueueDepth };

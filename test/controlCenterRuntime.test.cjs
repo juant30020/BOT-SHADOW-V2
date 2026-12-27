@@ -64,6 +64,8 @@ test('calcula percentiles reales p50/p95/p99 y snapshot del sistema sin datos in
   assert.equal(snap.totals.messages, 1);
   assert.equal(snap.totals.commands, 1);
   assert.equal(snap.whatsappConnected, true);
+  assert.ok(snap.cpu.systemPercent >= 0 && snap.cpu.systemPercent <= 100);
+  assert.ok(snap.cpu.processPercent >= 0 && snap.cpu.processPercent <= 100);
   assert.ok(snap.memory.rssBytes > 0);
 });
 

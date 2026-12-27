@@ -52,6 +52,64 @@ test('Wakafy descarga usa acceso compartido cuando no existe una clave personal'
   assert.equal(request.options.headers.authorization, 'Bearer @waka:alpha');
 });
 
+test('descargas reportan etapas y progreso sin cambiar la API existente', async () => {
+  const progress = [];
+  const service = createDownloadService({
+    env: { WAKAFY_API_KEY: 'test-key', WAKAFY_BASE_URL: 'https://api.example.test' },
+    lookup: publicLookup,
+    youtubeSearch: async () => ({ url: 'https://www.youtube.com/watch?v=abc123', title: 'Track' }),
+    fetchImpl: async () => new Response(Buffer.from('audio bytes'), {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg', 'content-length': '11' },
+    }),
+  });
+  await service.download('play', 'track', { onProgress: value => progress.push(value) });
+  assert.ok(progress.some(item => item.stage === 'Buscando resultado'));
+  assert.ok(progress.some(item => item.stage === 'Descargando archivo'));
+  assert.ok(progress.at(-1).progress >= 90);
+});
+
+test('YouTube reintenta con la consulta compatible si Wakafy rechaza el formato inicial', async () => {
+  const requests = [];
+  const service = createDownloadService({
+    env: { WAKAFY_API_KEY: 'test-key', WAKAFY_BASE_URL: 'https://api.example.test' },
+    lookup: publicLookup,
+    youtubeSearch: async () => ({ url: 'https://www.youtube.com/watch?v=abc123', title: 'Track' }),
+    fetchImpl: async url => {
+      const requestUrl = new URL(url);
+      requests.push(requestUrl);
+      if (requests.length === 1) return new Response('invalid params', { status: 422 });
+      return new Response(Buffer.from('audio bytes'), {
+        status: 200,
+        headers: { 'content-type': 'audio/mpeg' },
+      });
+    },
+  });
+  const result = await service.download('play', 'track');
+  assert.equal(result.length, 1);
+  assert.equal(requests[0].searchParams.get('format'), 'mp3');
+  assert.equal(requests[1].searchParams.get('format'), null);
+});
+
+test('YouTube prueba una URL canónica si los dos formatos reciben 422', async () => {
+  const requests = [];
+  const service = createDownloadService({
+    env: { WAKAFY_API_KEY: 'test-key', WAKAFY_BASE_URL: 'https://api.example.test' },
+    lookup: publicLookup,
+    youtubeSearch: async () => ({ url: 'https://youtu.be/abc123?si=tracking', title: 'Track' }),
+    fetchImpl: async url => {
+      requests.push(new URL(url));
+      if (requests.length < 3) return new Response('invalid params', { status: 422 });
+      return new Response(Buffer.from('audio bytes'), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+    },
+  });
+  const result = await service.download('play', 'track');
+  assert.equal(result.length, 1);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].searchParams.get('url'), 'https://www.youtube.com/watch?v=abc123');
+  assert.equal(requests[2].searchParams.get('format'), 'mp3');
+});
+
 test('yt-dlp respeta YTDLP_PATH y selecciona el primer resultado de entries', async () => {
   let executable;
   const result = await runYtDlpSearch('artist song', {
@@ -134,7 +192,7 @@ test('Spotify track and album embeds resolve metadata and download tracks sequen
   assert.deepEqual(queries, ['Song The artist', 'Song A The artist', 'Song B The artist']);
   await assert.rejects(
     () => service.download('spotify', 'https://open.spotify.com/playlist/listid'),
-    /playlists no están implementadas/,
+    /no de listas de reproducción/,
   );
 });
 
@@ -179,4 +237,22 @@ test('la cola limita concurrencia y comparte descargas repetidas', async () => {
   release('done');
   assert.equal(await first, 'done');
   assert.equal(await duplicate, 'done');
+});
+
+test('los fallos de descarga se explican sin jerga', () => {
+  const { DownloadError, downloadErrorText } = require('../services/downloadService');
+  const cases = [
+    [new DownloadError('El proveedor respondió HTTP 401.', 401), /no aceptó al bot/],
+    [new DownloadError('El proveedor respondió HTTP 422.', 422), /Comprueba que sea público/],
+    [new DownloadError('El proveedor respondió HTTP 503.', 503), /fallando ahora mismo/],
+    [new DownloadError('El archivo excede el límite permitido.', 413), /pesa demasiado/],
+    [new DownloadError('Falló la conexión de descarga: ENOTFOUND api.test'), /No hubo conexión/],
+    [new DownloadError('El proveedor devolvió metadatos inválidos.'), /no entregó un archivo válido/],
+    [new DownloadError('Ese TikTok es una galería de fotos. Solo puedo descargar videos.', 422), /galería de fotos/],
+    [new TypeError('x is not a function'), /Algo falló/],
+  ];
+  for (const [error, expected] of cases) {
+    assert.match(downloadErrorText(error), expected);
+    assert.doesNotMatch(downloadErrorText(error), /HTTP|proveedor|metadatos|ENOTFOUND|function/);
+  }
 });

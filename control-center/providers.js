@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile } = require('child_process');
 const { integrationStore } = require('../config/integration');
 const { setEnvValue } = require('../scripts/set-env-value');
 const { resolveWakafyConfig, fetchJson } = require('../services/wakafyClient');
@@ -10,8 +10,7 @@ const { resolveFfmpegPath, resolveFfprobePath } = require('../utils/ffmpegBin');
 const { resolveYtDlpPath, resolveInstaloaderPath } = require('../utils/externalTools');
 const { redactText } = require('./security');
 
-const ROOT = path.resolve(__dirname, '..');
-const ENV_FILE = path.join(ROOT, '.env');
+const { ENV_FILE } = require('../config/paths');
 
 function validateHttpsUrl(value, label) {
   let url;
@@ -32,16 +31,24 @@ function maskStatus(value) {
   return { configured: true, label: 'configurada (oculta)' };
 }
 
-function checkBin(executable) {
-  try {
-    const res = spawnSync(executable, ['-version'], { encoding: 'utf8', timeout: 8000, windowsHide: true });
-    if (res.error || res.status !== 0) return { available: false, version: null };
-    const line = `${res.stdout || ''}${res.stderr || ''}`.trim().split(/\r?\n/)[0] || 'disponible';
-    return { available: true, version: line.slice(0, 80) };
-  } catch {
-    return { available: false, version: null };
-  }
+function checkBin(executable, args = ['-version']) {
+  return new Promise(resolve => {
+    execFile(executable, args, { timeout: 15_000, windowsHide: true }, (error, stdout, stderr) => {
+      if (error) return resolve({ available: false, version: null });
+      const line = `${stdout || ''}${stderr || ''}`.trim().split(/\r?\n/)[0] || 'disponible';
+      return resolve({ available: true, version: line.slice(0, 80) });
+    });
+  });
 }
+
+// Ajustes numéricos de la IA: [campo del panel, variable, mínimo, máximo, valor inicial]
+const AI_NUMBERS = [
+  ['timeoutSeconds', 'AI_TIMEOUT_SECONDS', 5, 120, 60],
+  ['maxOutputTokens', 'AI_MAX_OUTPUT_TOKENS', 128, 8192, 2048],
+  ['memoryTurns', 'AI_MEMORY_TURNS', 1, 20, 6],
+  ['userDailyLimit', 'AI_USER_DAILY_LIMIT', 0, 10_000, 0],
+  ['totalDailyLimit', 'AI_TOTAL_DAILY_LIMIT', 0, 100_000, 0],
+];
 
 function createProviderService({
   env = process.env,
@@ -77,6 +84,11 @@ function createProviderService({
           apiKeyConfigured: wakafyKey.configured,
           apiKeyStatus: wakafyKey.configured ? 'clave personal configurada (oculta)' : 'clave pública compartida',
         },
+      },
+      behavior: {
+        fallback: env.AI_FALLBACK || 'auto',
+        groqFallbackModels: env.GROQ_FALLBACK_MODELS || '',
+        ...Object.fromEntries(AI_NUMBERS.map(([field, name, , , initial]) => [field, env[name] === undefined || env[name] === '' ? initial : Number(env[name])])),
       },
       downloads: {
         active: cfg.providers?.downloads || 'wakafy',
@@ -192,10 +204,10 @@ function createProviderService({
         ok: true,
         latencyMs: Date.now() - started,
         tools: {
-          ffmpeg: checkBin(resolveFfmpegPath(env)),
-          ffprobe: checkBin(resolveFfprobePath(env)),
-          ytDlp: checkBin(resolveYtDlpPath({ env })),
-          instaloader: checkBin(resolveInstaloaderPath({ env })),
+          ffmpeg: await checkBin(resolveFfmpegPath(env)),
+          ffprobe: await checkBin(resolveFfprobePath(env)),
+          ytDlp: await checkBin(resolveYtDlpPath({ env }), ['--version']),
+          instaloader: await checkBin(resolveInstaloaderPath({ env }), ['--version']),
         },
       };
     }
@@ -218,6 +230,8 @@ function createProviderService({
     fs.mkdirSync(dir, { recursive: true });
     const backup = path.join(dir, `.env.bak-${Date.now()}`);
     fs.copyFileSync(envFile, backup);
+    // Cada copia contiene claves: se conservan solo las diez últimas.
+    for (const old of fs.readdirSync(dir).filter(name => name.startsWith('.env.bak-')).sort().slice(0, -10)) fs.unlinkSync(path.join(dir, old));
     return backup;
   }
 
@@ -225,6 +239,18 @@ function createProviderService({
     ensureEnvExists();
     setEnvValue(envFile, name, value);
     env[name] = value;
+  }
+
+  function updateTunnel({ token, publicUrl } = {}) {
+    const updates = [];
+    if (typeof token === 'string' && token.trim()) {
+      if (!/^[A-Za-z0-9_=-]{50,1000}$/.test(token.trim())) throw new Error('El token del túnel no tiene el formato de Cloudflare.');
+      updates.push(['CLOUDFLARE_TUNNEL_TOKEN', token.trim()]);
+    }
+    if (typeof publicUrl === 'string' && publicUrl.trim()) updates.push(['CLOUDFLARE_PUBLIC_URL', validateHttpsUrl(publicUrl, 'La dirección pública')]);
+    if (!updates.length) throw new Error('No hay cambios que guardar.');
+    backupEnvFile();
+    for (const [name, value] of updates) updateEnvSafe(name, value);
   }
 
   function updateConfig(payload = {}) {
@@ -255,6 +281,23 @@ function createProviderService({
       envUpdates.push(['WAKAFY_AI_MODEL', String(payload.wakafyAiModel).trim().slice(0, 120)]);
     }
 
+    for (const [field, name, min, max] of AI_NUMBERS) {
+      if (payload[field] === undefined || payload[field] === '') continue;
+      const value = Number(payload[field]);
+      if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${field} debe estar entre ${min} y ${max}.`);
+      envUpdates.push([name, String(value)]);
+    }
+    if (payload.fallback !== undefined) {
+      const value = String(payload.fallback).trim().toLowerCase();
+      if (!/^(?:off|auto|(?:groq|wakafy|openai-compatible)(?:,(?:groq|wakafy|openai-compatible))*)$/.test(value)) throw new Error('El respaldo debe ser auto, off o una lista de proveedores.');
+      envUpdates.push(['AI_FALLBACK', value]);
+    }
+    if (payload.groqFallbackModels !== undefined) {
+      const models = String(payload.groqFallbackModels).split(',').map(item => item.trim()).filter(Boolean);
+      if (models.some(model => !/^[A-Za-z0-9._:/-]{2,120}$/.test(model))) throw new Error('Hay un modelo de respaldo con un nombre inválido.');
+      envUpdates.push(['GROQ_FALLBACK_MODELS', models.join(',') || ' ']);
+    }
+
     for (const [field, envKey] of [
       ['groqApiKey', 'GROQ_API_KEY'],
       ['wakafyApiKey', 'WAKAFY_API_KEY'],
@@ -262,6 +305,7 @@ function createProviderService({
     ]) {
       const raw = payload[field];
       if (typeof raw === 'string' && raw.trim() && !raw.includes('[redacted]') && !raw.includes('oculta')) {
+        if (/[\r\n"\\]/.test(raw.trim())) throw new Error('La clave contiene caracteres no permitidos.');
         envUpdates.push([envKey, raw.trim()]);
       }
     }
@@ -271,7 +315,7 @@ function createProviderService({
       if (!['groq', 'wakafy', 'openai-compatible'].includes(ai)) {
         throw new Error('Proveedor de IA inválido.');
       }
-      store.update(cfg => { cfg.providers.ai = ai; });
+      store.update(cfg => { cfg.providers.ai = ai; }, { source: 'panel' });
       envUpdates.push(['AI_PROVIDER', ai]);
     }
 
@@ -294,6 +338,7 @@ function createProviderService({
     fetchGroqModels,
     testConnection,
     updateConfig,
+    updateTunnel,
   };
 }
 

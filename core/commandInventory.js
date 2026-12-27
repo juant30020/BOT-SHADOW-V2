@@ -3,23 +3,23 @@
 const { commandName } = require('./commandRegistry');
 
 const CONFIGURATION_REQUIREMENTS = {
-  ai: ['AI provider credentials and network access'],
-  groups: ['Per-group opt-in and applicable WhatsApp administrator privileges'],
-  purga: ['Authorized Purga owner and linked principal/admin groups'],
-  play: ['Wakafy API credentials; yt-dlp for name-based YouTube search'],
-  spotify: ['Wakafy API credentials and yt-dlp for track searches'],
-  ytmp3: ['Wakafy API credentials; yt-dlp for name-based YouTube search'],
-  ytmp4: ['Wakafy API credentials; yt-dlp for name-based YouTube search'],
-  instagram: ['Wakafy API credentials'],
-  facebook: ['Wakafy API credentials'],
-  pinterest: ['Wakafy API credentials'],
-  twitter: ['Wakafy API credentials'],
+  ai: ['Clave de un proveedor de IA e internet'],
+  groups: ['Activarlo en el grupo y que SHADOW sea administrador'],
+  purga: ['Ser propietario de LA PURGA y tener los grupos vinculados'],
+  play: ['Wakafy; yt-dlp para buscar por nombre'],
+  spotify: ['Wakafy y yt-dlp para buscar canciones'],
+  ytmp3: ['Wakafy; yt-dlp para buscar por nombre'],
+  ytmp4: ['Wakafy; yt-dlp para buscar por nombre'],
+  instagram: ['Wakafy'],
+  facebook: ['Wakafy'],
+  pinterest: ['Wakafy'],
+  twitter: ['Wakafy'],
 };
 
 const SERVICE_REQUIREMENTS = {
-  soundcloud: ['Availability of SoundCloud public endpoints; no API credential is configured'],
-  tiktok: ['Availability and terms of the third-party TikTok downloader'],
-  hd: ['Availability and current terms of iLoveIMG'],
+  soundcloud: ['Que el servicio público de SoundCloud responda'],
+  tiktok: ['Que el servicio externo de TikTok responda (yt-dlp de reserva)'],
+  hd: ['Que iLoveIMG responda'],
 };
 
 const TEST_EVIDENCE = {
@@ -44,16 +44,27 @@ const TEST_EVIDENCE = {
   pinterest: ['test/downloads.test.cjs'],
   twitter: ['test/downloads.test.cjs'],
   hd: ['test/hd.test.cjs'],
-  'group-tools': ['test/groups.test.cjs'],
+  'group-tools': ['test/groups.test.cjs', 'test/overlord.test.cjs'],
+  shadow: ['test/shadow.test.cjs', 'test/overlord.test.cjs'],
+  social: ['test/social.test.cjs'],
+  'admin-control': ['test/adminControl.test.cjs'],
 };
+
+/** Las seis clases de la auditoría, derivadas de hechos comprobables y no de una lista escrita a mano. */
+function classify({ registered, handler, configRequirements, serviceRequirement, evidence }) {
+  if (!registered || !handler) return 'DEFECTUOSO';
+  if (!evidence.length) return 'INCOMPLETO';
+  if (configRequirements.length) return 'FUNCIONAL CON CONFIGURACIÓN';
+  return serviceRequirement ? 'FUNCIONAL CON MOCKS' : 'FUNCIONAL Y VERIFICADO';
+}
 
 function buildCommandInventory(registry, config) {
   const inventory = [];
   for (const plugin of registry.plugins) {
-    const customAliases = config.aliases?.[plugin.id || plugin.command] || [];
+    const customAliases = registry.customAliases ? registry.customAliases(plugin, config) : [];
     const tokens = [...new Set([plugin.command, ...(plugin.aliases || []), ...customAliases])];
     for (const token of tokens) {
-      const registered = registry.resolve(token) === plugin;
+      const registered = registry.resolve(token) === plugin || registry.resolve(`${config.prefixes?.[0] || '#'}${commandName(token)}`) === plugin;
       const configRequirements = CONFIGURATION_REQUIREMENTS[plugin.module]
         ? CONFIGURATION_REQUIREMENTS[plugin.module]
         : CONFIGURATION_REQUIREMENTS[plugin.id]
@@ -81,6 +92,7 @@ function buildCommandInventory(registry, config) {
         requirements,
         testEvidence: evidence,
         status,
+        classification: classify({ registered, handler: typeof plugin.handler === 'function', configRequirements, serviceRequirement, evidence }),
         evidenceScope: evidence.length
           ? 'La suite indicada prueba lógica automatizada; no prueba un chat real de WhatsApp.'
           : 'No hay una suite de comportamiento vinculada a este plugin.',

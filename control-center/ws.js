@@ -67,6 +67,7 @@ function createWebSocketHub({ authenticate, isOriginAllowed }) {
       socket,
       sessionId: session.id,
       username: session.username,
+      request: { headers: { cookie: req.headers.cookie } },
       alive: true,
     };
     clients.add(client);
@@ -156,7 +157,8 @@ function createWebSocketHub({ authenticate, isOriginAllowed }) {
 
   const heartbeat = setInterval(() => {
     for (const client of clients) {
-      if (!client.alive) {
+      // Una sesión caducada o revocada deja de recibir datos aunque siga conectada.
+      if (!client.alive || !authenticate(client.request)) {
         try { client.socket.destroy(); } catch {}
         clients.delete(client);
         continue;

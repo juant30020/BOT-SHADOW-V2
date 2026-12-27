@@ -129,12 +129,18 @@ test('comandos de propietario gestionan prefijos, alias, políticas y categoría
   await integration.handler(message, {}, reply, false, '#alias play musica');
   assert.equal(registry.resolve('!musica').id, 'play');
   await integration.handler(message, {}, reply, false, '#alias play ai');
-  assert.match(replies.at(-1), /Conflicto de comando/);
+  assert.match(replies.at(-1), /Ya hay otro comando con ese nombre/);
   await integration.handler(message, {}, reply, true, '#modulo hd on');
   assert.equal(store.get().modules.hd, true);
   assert.ok(store.get().policies['main@g.us'].modules.includes('hd'));
+  await integration.handler(message, {}, reply, false, '#modulo all off');
+  assert.ok(Object.values(store.get().modules).every(value => value === false));
+  await integration.handler(message, {}, reply, false, '#modulo all on');
+  assert.ok(Object.values(store.get().modules).every(value => value === true));
+  store.update(config => { config.notificationCategories.activity = true; });
   await integration.handler(message, { socket: true }, reply, true, '#grupo vincular admin');
   assert.equal(store.get().groups.admin, 'main@g.us');
+  assert.equal(store.get().notificationCategories.activity, false);
   assert.deepEqual(notificationCalls, [{ socket: true }]);
   await integration.handler(message, {}, reply, false, '#notificacion security off');
   assert.equal(store.get().notificationCategories.security, false);
@@ -145,9 +151,9 @@ test('comandos de propietario gestionan prefijos, alias, políticas y categoría
   assert.equal(store.get().providers.downloads, 'wakafy');
   assert.equal(store.get().providers.ai, 'groq');
   await integration.handler(message, {}, reply, false, '#proveedor ia listar');
-  assert.match(replies.at(-1), /Proveedor de IA seleccionado: groq/);
-  assert.match(replies.at(-1), /soportados: groq, wakafy, openai-compatible/);
-  assert.match(replies.at(-1), /Disponibilidad externa: no comprobada/);
+  assert.match(replies.at(-1), /✅ `groq`/);
+  assert.match(replies.at(-1), /`groq`[\s\S]*`wakafy`[\s\S]*`openai-compatible`/);
+  assert.match(replies.at(-1), /Para comprobar si responde/);
   await integration.handler(message, {}, reply, false, '#proveedor ia wakafy');
   assert.equal(store.get().providers.ai, 'wakafy');
   assert.equal(store.get().providers.downloads, 'wakafy');
@@ -184,7 +190,10 @@ test('las notificaciones persisten, agrupan duplicados, reintentan y redactan cr
   t.after(env.clean);
   const store = createIntegrationStore(env.file);
   store.load();
-  store.update(config => { config.groups.admin = 'admin@g.us'; });
+  store.update(config => {
+    config.groups.admin = 'admin@g.us';
+    config.identity.ownerNumber = '573999999999';
+  });
   let now = 1000;
   const queueFile = path.join(env.root, 'notifications.json');
   const center = createNotificationCenter({ file: queueFile, clock: () => now, store });
@@ -207,8 +216,8 @@ test('las notificaciones persisten, agrupan duplicados, reintentan y redactan cr
   await center.flush();
   assert.equal(center.status().queued, 0);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].jid, 'admin@g.us');
-  assert.match(sent[0].text, /2 eventos/);
+  assert.equal(sent[0].jid, '573999999999@s.whatsapp.net');
+  assert.match(sent[0].text, /2 veces/);
   assert.doesNotMatch(sent[0].text, /supersecret/);
   assert.equal(center.history()[0].status, 'sent');
 });
@@ -233,4 +242,82 @@ test('la cola de notificaciones recupera eventos pendientes tras recrear el serv
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jid, 'admin@g.us');
   assert.match(sent[0].text, /Conexión restablecida/);
+});
+
+test('el resumen del grupo admin envía métricas diarias y añade el reporte semanal cuando corresponde', async t => {
+  const env = fixture();
+  t.after(env.clean);
+  const store = createIntegrationStore(env.file);
+  store.load();
+  store.update(config => {
+    config.groups.admin = 'admin@g.us';
+    config.groups.primary = 'primary@g.us';
+    config.notificationCategories.activity = true;
+    config.activityNotificationsConfigured = true;
+  });
+  let now = 1_000;
+  const summaries = [];
+  const center = createNotificationCenter({
+    file: path.join(env.root, 'notifications.json'),
+    clock: () => now,
+    store,
+    dataStore: {
+      async moderationSummary(groupJid, since) {
+        summaries.push({ groupJid, since });
+        return { recentReports: 2, recentWarnings: 1, openReports: 3, activeSilences: 1, activeBans: 2 };
+      },
+    },
+  });
+  const sent = [];
+  center.setSocket({
+    async sendMessage(jid, content) { sent.push({ jid, text: content.text }); },
+  });
+  now += 24 * 60 * 60 * 1000;
+  await center.flushAdminDigest();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Últimas 24 h: 2 denuncias/);
+  assert.match(sent[0].text, /Consejo:/);
+
+  now += 6 * 24 * 60 * 60 * 1000;
+  await center.flushAdminDigest();
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /Últimos 7 días: 2 denuncias/);
+  assert.deepEqual(summaries.map(item => item.groupJid), ['primary@g.us', 'primary@g.us', 'primary@g.us']);
+  center.setSocket(null);
+});
+
+test('la actividad acumulada se descarta sin enviarla al grupo admin', async t => {
+  const env = fixture();
+  t.after(env.clean);
+  const store = createIntegrationStore(env.file);
+  store.load();
+  store.update(config => {
+    config.groups.admin = 'admin@g.us';
+    config.notificationCategories.activity = true;
+  });
+  const file = path.join(env.root, 'notifications.json');
+  fs.writeFileSync(file, JSON.stringify({
+    queue: [{
+      id: 'old-activity',
+      category: 'activity',
+      text: 'Un comando fue ejecutado.',
+      dedupeKey: 'old-activity',
+      createdAt: 1,
+      updatedAt: 1,
+      attempts: 0,
+      nextAt: 0,
+      count: 1,
+    }],
+    history: [],
+    lastSentAt: 0,
+  }));
+  const center = createNotificationCenter({ file, store });
+  const sent = [];
+  center.setSocket({ async sendMessage(jid, content) { sent.push({ jid, content }); } });
+  assert.equal(store.get().notificationCategories.activity, false);
+  await center.flush();
+  assert.equal(sent.length, 0);
+  assert.equal(center.status().queued, 0);
+  assert.equal(center.history()[0].status, 'disabled');
+  center.setSocket(null);
 });

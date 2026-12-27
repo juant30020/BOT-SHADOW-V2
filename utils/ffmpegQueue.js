@@ -124,4 +124,6 @@ function installFluentFfmpegQueue() {
   proto._spawnFfmpeg = queued;
 }
 
-module.exports = { execFfmpeg, logSystemKill, systemKillError, installFluentFfmpegQueue, FfmpegBusyError, runWithPriority, hasPriority, withQueueNotice };
+const ffmpegQueueState = () => ({ active: state.active, waiting: state.waiting.length, limit: MAX_CONCURRENT });
+
+module.exports = { ffmpegQueueState, execFfmpeg, logSystemKill, systemKillError, installFluentFfmpegQueue, FfmpegBusyError, runWithPriority, hasPriority, withQueueNotice };

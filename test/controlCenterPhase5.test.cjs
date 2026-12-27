@@ -30,12 +30,13 @@ function fixture() {
     notifications,
     purgaService,
     clean() {
+      purgaService.stop();
       fs.rmSync(root, { recursive: true, force: true });
     },
   };
 }
 
-test('administra los 61 comandos reales, alias sin conflictos, prefijo global, LA PURGA y Wakaru', async t => {
+test('administra los comandos reales, alias sin conflictos, prefijo global, LA PURGA y Wakaru', async t => {
   const env = fixture();
   const prevPass = process.env.SHADOW_PANEL_PASSWORD;
   process.env.SHADOW_PANEL_PASSWORD = 'Phase5Password#2026';
@@ -87,7 +88,7 @@ test('administra los 61 comandos reales, alias sin conflictos, prefijo global, L
   const { csrfToken } = await loginRes.json();
 
   const cmds = await (await fetch(`${base}/api/commands`, { headers: { cookie } })).json();
-  assert.equal(cmds.items.length, 61);
+  assert.equal(cmds.items.length, 82);
   assert.ok(cmds.items.some(i => i.command === '#s' && i.description));
 
   const addAlias = await fetch(`${base}/api/commands/play/aliases`, {

@@ -214,7 +214,7 @@ async function sendSoundSticker(sock, jid, { sticker, audio, seconds, waveform }
 }
 
 const MAX_REMEMBERED = 300;
-const AUDIO_FILE = path.join(__dirname, '..', 'config', 'soundStickers.json');
+const { SOUND_STICKERS_FILE: AUDIO_FILE } = require('../config/paths');
 const BINARY_FIELDS = ['mediaKey', 'fileSha256', 'fileEncSha256', 'waveform'];
 const NUMBER_FIELDS = ['fileLength', 'seconds', 'mediaKeyTimestamp'];
 const TEXT_FIELDS = ['url', 'directPath', 'mimetype'];

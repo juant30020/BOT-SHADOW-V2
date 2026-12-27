@@ -25,9 +25,9 @@ function createHDService({ fetchPublic = downloadService.fetchPublic } = {}) {
   return {
     async upscale(buffer, { mime = 'image/png', scale = 2 } = {}) {
       if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_IMAGE_BYTES) {
-        throw new DownloadError('La imagen debe ser menor de 15 MB.');
+        throw new DownloadError('La imagen debe pesar menos de 15 MB.');
       }
-      if (!/^image\/(?:png|jpeg|webp)$/i.test(mime)) throw new DownloadError('El comando HD acepta PNG, JPEG o WebP.');
+      if (!/^image\/(?:png|jpeg|webp)$/i.test(mime)) throw new DownloadError('Solo puedo mejorar imágenes PNG, JPEG o WebP.');
       if (![2, 4].includes(scale)) throw new DownloadError('El factor de mejora debe ser 2x o 4x.');
 
       const sessionResponse = await fetchPublic('https://www.iloveimg.com/upscale-image', {

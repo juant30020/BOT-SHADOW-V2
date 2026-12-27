@@ -98,12 +98,12 @@ function checkRateLimit(userId, { chatId, isGroup = false, heavy = false, sticke
 }
 
 function rateLimitMessage({ reason, remaining }) {
-  if (reason === 'sticker') return `*🕐 Límite por hora alcanzado*\n\n› Límite: ${STICKER_MAX} stickers por hora.\n› Tiempo restante: ${Math.ceil(remaining / 60)} min.\n\nPodrás crear más stickers cuando termine la espera.`;
-  if (reason === 'group') return `*🕐 Grupo ocupado*\n\nEl bot está recibiendo demasiados comandos en este grupo.\n\n_Tiempo de espera: ${remaining} s._`;
-  if (reason === 'heavy') return `*🕐 Límite de conversiones*\n\n› Límite: ${HEAVY_MAX} conversiones por minuto.\n› Tiempo de espera: ${remaining} s.`;
+  if (reason === 'sticker') return `*🕐 Ya hiciste ${STICKER_MAX} stickers esta hora*\n\nPodrás crear más en ${Math.ceil(remaining / 60)} min.`;
+  if (reason === 'group') return `*🕐 Grupo ocupado*\n\nHay demasiados comandos a la vez en este grupo. Vuelve a intentarlo en ${remaining} s.`;
+  if (reason === 'heavy') return `*🕐 Vas muy rápido*\n\nPuedes hacer ${HEAVY_MAX} conversiones por minuto. Vuelve a intentarlo en ${remaining} s.`;
   if (reason === 'heavyCooldown') return `*🕐 Espera un momento*\n\nPodrás realizar otra conversión en ${remaining} s.`;
-  if (reason === 'cooldown') return `*🕐 Intervalo entre comandos*\n\nEspera ${remaining} s antes de enviar otro comando.`;
-  return `*🕐 Demasiadas solicitudes*\n\nEspera ${remaining} s antes de continuar.`;
+  if (reason === 'cooldown') return `*🕐 Espera un momento*\n\nPodrás usar otro comando en ${remaining} s.`;
+  return `*🕐 Demasiados comandos seguidos*\n\nVuelve a intentarlo en ${remaining} s.`;
 }
 
 module.exports = { checkRateLimit, shouldNotifyLimit, rateLimitMessage, HEAVY_COMMANDS, STICKER_COMMANDS };

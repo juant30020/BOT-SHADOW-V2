@@ -214,7 +214,7 @@ module.exports = {
     const chat = message.key.remoteJid;
 
     const target = getStickerTarget(message);
-    if (!target) return reply('*Sticker a video*\n\nResponde a un sticker animado con `#tomp4`.');
+    if (!target) return reply('*✏️ Convertir un sticker en video*\n\nResponde a un sticker animado con `#tomp4`.');
 
     await sendReaction(sock, message, '⏳');
 

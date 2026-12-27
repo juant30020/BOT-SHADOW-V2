@@ -10,7 +10,7 @@ const {
   validatePort,
 } = require('./security');
 
-const DEFAULT_BACKUP_DIR = path.join(__dirname, '..', 'backups', 'config-imports');
+const DEFAULT_BACKUP_DIR = path.join(require('../config/paths').BACKUPS_DIR, 'config-imports');
 
 function exportConfig({ db, store }) {
   return {
@@ -61,6 +61,7 @@ function importConfig({
   store,
   registry,
   backupDir = DEFAULT_BACKUP_DIR,
+  lanAllowed = false,
 } = {}) {
   const safeBundle = sanitizeObject(bundle);
   if (!safeBundle || typeof safeBundle !== 'object' || Array.isArray(safeBundle) || safeBundle.version !== 1) {
@@ -91,6 +92,8 @@ function importConfig({
   const nextPanelPatch = safeBundle.panelSettings !== undefined
     ? validatePanelSettingsPatch(safeBundle.panelSettings)
     : null;
+  // Un archivo exportado no puede abrir el panel a la red si este equipo no lo cifra.
+  if (nextPanelPatch?.lanEnabled && !lanAllowed) Object.assign(nextPanelPatch, { lanEnabled: false, host: '127.0.0.1' });
   if (nextPanelPatch?.lanEnabled && db.getAuthUser('owner')?.must_change) {
     throw new HttpInputError('Cambia primero la contraseña inicial antes de habilitar el acceso LAN mediante importación.');
   }

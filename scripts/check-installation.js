@@ -35,6 +35,37 @@ function executableVersion(command, args, label, list) {
   report(list, !!version, label, version || 'No encontrado o no ejecutable.');
 }
 
+function loadLockfile(rootDir = root) {
+  try {
+    const lock = JSON.parse(fs.readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'));
+    return lock && typeof lock === 'object' ? lock : null;
+  } catch {
+    return null;
+  }
+}
+
+function checkInstalledDependencies(packageJson, { rootDir = root, lockfile = loadLockfile(rootDir) } = {}) {
+  const dependencies = packageJson?.dependencies || {};
+  const lockPackages = lockfile?.packages || {};
+  return Object.entries(dependencies).map(([dependency, requested]) => {
+    const packageFile = path.join(rootDir, 'node_modules', dependency, 'package.json');
+    try {
+      const installed = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+      const lockEntry = lockPackages[`node_modules/${dependency}`];
+      const lockedVersion = lockEntry?.version;
+      if (installed.name !== dependency) {
+        return { dependency, requested, ok: false, detail: 'package.json no corresponde al nombre esperado.' };
+      }
+      if (!installed.version || (lockedVersion && installed.version !== lockedVersion)) {
+        return { dependency, requested, ok: false, detail: `Versión instalada ${installed.version || 'desconocida'}; package-lock espera ${lockedVersion || 'una versión válida'}.` };
+      }
+      return { dependency, requested, ok: true, version: installed.version };
+    } catch (error) {
+      return { dependency, requested, ok: false, detail: error.code === 'ENOENT' ? 'No está instalado en node_modules del proyecto.' : 'package.json inválido.' };
+    }
+  });
+}
+
 async function main() {
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   report(required, nodeMajor >= 20, `Node.js ${process.versions.node}`, nodeMajor >= 20 ? 'Requisito: versión 20 o posterior.' : 'Instala Node.js 20 o posterior.');
@@ -45,13 +76,8 @@ async function main() {
   executableVersion('git', ['--version'], 'Git (actualizador automático)', optional);
 
   const packageJson = require(path.join(root, 'package.json'));
-  for (const dependency of Object.keys(packageJson.dependencies || {})) {
-    try {
-      require.resolve(dependency, { paths: [root] });
-      report(required, true, `Dependencia npm: ${dependency}`);
-    } catch (error) {
-      report(required, false, `Dependencia npm: ${dependency}`, error.code || error.message);
-    }
+  for (const item of checkInstalledDependencies(packageJson)) {
+    report(required, item.ok, `Dependencia npm: ${item.dependency}${item.version ? `@${item.version}` : ''}`, item.ok ? '' : item.detail);
   }
 
   try {
@@ -92,7 +118,7 @@ async function main() {
 
   const missing = required.filter(item => !item.ok);
   if (missing.length) {
-    console.log(`\nFaltan ${missing.length} requisito(s). Corrige los indicados y vuelve a ejecutar preparar-windows.bat.`);
+    console.log(`\nFaltan ${missing.length} requisito(s). Corrige los indicados y vuelve a ejecutar la opcion 8 de SHADOW-MENU.bat.`);
     process.exitCode = 1;
   } else {
     console.log('\nTODO LISTO PARA CORRER BOT. Este escaneo no inició WhatsApp.');
@@ -102,7 +128,11 @@ async function main() {
   }
 }
 
-main().catch(error => {
+if (require.main === module) {
+  main().catch(error => {
   console.error(`Falló el escaneo de instalación: ${error.message}`);
   process.exitCode = 1;
-});
+  });
+}
+
+module.exports = { checkInstalledDependencies, loadLockfile };

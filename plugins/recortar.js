@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 const { execFfmpeg } = require('../utils/ffmpegQueue');
 const ffmpegPath = require('../utils/ffmpegBin').resolveFfmpegPath();
@@ -138,14 +139,15 @@ function getVideoSource(message) {
 
 async function downloadToFile(media, type, filePath, maxBytes) {
   const stream = await downloadContentFromMessage(media, type);
-  const chunks = [];
   let size = 0;
-  for await (const chunk of stream) {
-    size += chunk.length;
-    if (size > maxBytes) throw Object.assign(new Error('archivo demasiado grande'), { userMsg: '*⚠️ Límite de tamaño del video excedido*\n\nEl archivo supera el tamaño permitido.' });
-    chunks.push(chunk);
-  }
-  fs.writeFileSync(filePath, Buffer.concat(chunks));
+  // Se escribe a medida que llega: un documento de 100 MB no ocupa memoria ni detiene al bot.
+  await pipeline(async function* limited() {
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > maxBytes) throw Object.assign(new Error('archivo demasiado grande'), { userMsg: '*⚠️ Video demasiado pesado*\n\nEl archivo supera el tamaño permitido.' });
+      yield chunk;
+    }
+  }, fs.createWriteStream(filePath));
 }
 
 module.exports = {
@@ -157,20 +159,14 @@ module.exports = {
     const arg    = body.trim().split(/\s+/)[1];
 
     const usage = [
+      '*✏️ Hacer cuadrado un video*',
       '',
-      '╭─「 *EDITAR VIDEO* 」',
-      '╰─ _Formato cuadrado 1:1_',
+      'Responde a un video con:',
+      '› `#recortar` — recorta los lados',
+      '› `#recortar barras` — lo deja entero, con barras negras',
+      '› `#recortar blur` — lo deja entero, con fondo difuminado',
       '',
-      'Responde a un video con uno de estos comandos:',
-      '',
-      '› *#recortar*',
-      '   Recorta los lados (modo predeterminado).',
-      '› *#recortar barras*',
-      '   Mantiene el video completo con barras negras.',
-      '› *#recortar blur*',
-      '   Mantiene el video completo con fondo difuminado.',
-      '',
-      '_Envía el video como documento para recibirlo en alta calidad._',
+      '_Si envías el video como documento, conserva más calidad._',
     ].join('\n');
 
     const mode = parseMode(arg);
@@ -185,7 +181,7 @@ module.exports = {
     const seconds = Number(source.media.seconds) || 0;
     if (seconds > MAX_SECONDS) return reply(TOO_LONG_MSG);
     const size = Number(source.media.fileLength) || 0;
-    if (size > maxBytes) return reply(`*⚠️ Límite de tamaño del video excedido*\n\n› Tamaño máximo: ${maxBytes / 1048576} MB.`);
+    if (size > maxBytes) return reply(`*⚠️ Video demasiado pesado*\n\n› Tamaño máximo: ${maxBytes / 1048576} MB.`);
 
     if (queue.pending >= MAX_QUEUE) return reply('*🕐 Cola de videos llena*\n\nHay demasiados videos en proceso. Inténtalo de nuevo en un momento.');
 
