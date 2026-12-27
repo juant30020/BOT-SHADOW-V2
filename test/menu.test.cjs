@@ -129,5 +129,5 @@ test('version lee VERSION.md y acepta el alias escrito como verision', async t =
   t.after(env.clean);
   const menu = createMenuPlugin({ registry: new CommandRegistry(env.store), store: env.store });
   assert.match(await replyFor(menu, '#version'), /SHADOW v\d/);
-  assert.match(await replyFor(menu, '#verision'), /#admin estado/);
+  assert.equal(await replyFor(menu, '#verision'), fs.readFileSync(path.join(__dirname, '..', 'VERSION.md'), 'utf8').trim());
 });
